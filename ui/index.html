@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Rocko LoRA Studio</title>
+  <link rel="stylesheet" href="shell.css">
+  <style>
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); padding: var(--pad); overflow: auto; flex: 1 1 auto; }
+    body[data-mode="compact"] .grid, body[data-mode="short"] .grid { grid-template-columns: 1fr; }
+    .stack { display: flex; flex-direction: column; gap: 10px; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+    .list-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; }
+    .list-item.selected { border-color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div id="shell-status" class="notice" hidden></div>
+    <header class="bar">
+      <strong>Rocko LoRA Studio</strong>
+      <span id="rt-pill" class="pill">Checking runtime…</span>
+      <button id="btn-refresh" class="btn" type="button">Refresh</button>
+      <button id="btn-runtime" class="btn" type="button">Runtime Setup</button>
+    </header>
+    <div id="banner" class="notice" hidden></div>
+
+    <main class="grid">
+      <section class="panel stack">
+        <div class="row" style="justify-content:space-between">
+          <strong>1. Datasets &amp; Captions</strong>
+          <button id="btn-new-ds" class="btn" type="button">+ New Dataset</button>
+        </div>
+        <div id="ds-list" class="stack"></div>
+        <div class="stack">
+          <label class="field">Dataset Name <input id="ds-name" class="field" placeholder="e.g. Neon Portrait Style"></label>
+          <div class="row">
+            <label class="field grow">Trigger Word <input id="ds-trigger" class="field" placeholder="e.g. nprt"></label>
+            <label class="field grow">Folder under data/datasets/ <input id="ds-folder" class="field" placeholder="e.g. portraits"></label>
+          </div>
+          <label class="field">Captions (one per line: filename.png | caption text)
+            <textarea id="ds-items" class="field" rows="5" placeholder="01.png | nprt studio portrait, dramatic rim light"></textarea>
+          </label>
+          <button id="btn-save-ds" class="btn btn-primary" type="button">Save Dataset</button>
+        </div>
+      </section>
+
+      <section class="panel stack">
+        <div class="row" style="justify-content:space-between">
+          <strong>2. Training Plans (Flux / Wan 2.1 / SDXL)</strong>
+          <button id="btn-new-plan" class="btn" type="button">+ New Plan</button>
+        </div>
+        <div id="plan-list" class="stack"></div>
+        <div class="stack">
+          <label class="field">Plan Name <input id="pl-name" class="field" placeholder="Flux Dev Rank 16"></label>
+          <div class="row">
+            <label class="field grow">Dataset <select id="pl-ds" class="field"></select></label>
+            <label class="field grow">Architecture
+              <select id="pl-arch" class="field">
+                <option value="flux">Flux (16+ GB VRAM)</option>
+                <option value="wan21">Wan 2.1 Video LoRA</option>
+                <option value="sdxl">SDXL</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">Local Base Model Path <input id="pl-model" class="field" value="data/models/flux-dev"></label>
+          <div class="row">
+            <label class="field grow">Rank <input id="pl-rank" class="field" type="number" min="4" max="128" value="16"></label>
+            <label class="field grow">Steps <input id="pl-steps" class="field" type="number" min="50" max="20000" value="1000"></label>
+            <label class="field grow">LR <input id="pl-lr" class="field" type="number" step="0.00005" value="0.0001"></label>
+            <label class="field grow">Res
+              <select id="pl-res" class="field"><option value="512">512</option><option value="768">768</option><option value="1024" selected>1024</option></select>
+            </label>
+          </div>
+          <div class="row">
+            <button id="btn-save-plan" class="btn btn-primary" type="button">Save Plan</button>
+            <button id="btn-preflight" class="btn" type="button">Run Preflight</button>
+          </div>
+          <div id="preflight-box" class="stack"></div>
+        </div>
+        <hr style="border:0;border-top:1px solid var(--border);width:100%">
+        <strong>Recent Runs</strong>
+        <div id="run-list" class="stack"></div>
+      </section>
+    </main>
+
+    <aside id="drawer-rt" class="drawer" hidden>
+      <div class="row" style="justify-content:space-between">
+        <strong>ostris/ai-toolkit Isolated Runtime</strong>
+        <button id="close-rt" class="btn" type="button">Close</button>
+      </div>
+      <div id="rt-details" class="stack"></div>
+    </aside>
+  </div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

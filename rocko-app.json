@@ -1,0 +1,327 @@
+{
+  "schema_version": 1,
+  "app_id": "rocko-lora-studio",
+  "name": "Rocko LoRA Studio",
+  "version": "0.1.0",
+  "description": "Dataset preparation, captioning, and Flux / Wan 2.1 / SDXL LoRA training studio wrapping ostris/ai-toolkit in an isolated GPU runtime.",
+  "tier": 2,
+  "uses_rocko_components": [],
+  "isolate_from_shared": true,
+  "python": {
+    "version": "3.14.7",
+    "entrypoint": "src/main.py",
+    "requirements": ["PyYAML==6.0.3"]
+  },
+  "resources": {
+    "gpu": false,
+    "min_vram_mb": 16384,
+    "max_timeout_seconds": 14400
+  },
+  "ui": {
+    "entrypoint": "ui/index.html"
+  },
+  "permissions": [
+    "data.read",
+    "data.write",
+    "gpu.use"
+  ],
+  "tools": [
+    {
+      "name": "dataset_list",
+      "description": "List saved LoRA training datasets.",
+      "handler": "python",
+      "permissions": ["data.read"],
+      "input_schema": {"type": "object", "properties": {}, "additionalProperties": false},
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {"type": "boolean"},
+          "datasets": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": "string"},
+                "name": {"type": "string"},
+                "trigger_word": {"type": "string"},
+                "item_count": {"type": "integer"},
+                "revision": {"type": "integer"}
+              },
+              "additionalProperties": false
+            }
+          },
+          "error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "current_revision": {"type": "integer"}}, "additionalProperties": false}
+        },
+        "required": ["ok"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "dataset_get",
+      "description": "Read a dataset and its image/caption items.",
+      "handler": "python",
+      "permissions": ["data.read"],
+      "input_schema": {
+        "type": "object",
+        "properties": {"dataset_id": {"type": "string", "maxLength": 64}},
+        "required": ["dataset_id"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {"type": "boolean"},
+          "dataset": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string"},
+              "name": {"type": "string"},
+              "trigger_word": {"type": "string"},
+              "folder": {"type": "string"},
+              "revision": {"type": "integer"},
+              "items": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "filename": {"type": "string"},
+                    "caption": {"type": "string"}
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}, "additionalProperties": false}
+        },
+        "required": ["ok"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "dataset_save",
+      "description": "Create or update a LoRA dataset and captions with optimistic revision check.",
+      "handler": "python",
+      "permissions": ["data.read", "data.write"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "dataset_id": {"type": "string", "maxLength": 64},
+          "name": {"type": "string", "maxLength": 120},
+          "trigger_word": {"type": "string", "maxLength": 64},
+          "folder": {"type": "string", "maxLength": 240},
+          "items": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "properties": {
+                "filename": {"type": "string", "maxLength": 160},
+                "caption": {"type": "string", "maxLength": 1000}
+              },
+              "required": ["filename", "caption"],
+              "additionalProperties": false
+            }
+          },
+          "expected_revision": {"type": "integer", "minimum": 0}
+        },
+        "required": ["name", "trigger_word", "folder", "items"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {"type": "boolean"},
+          "dataset_id": {"type": "string"},
+          "revision": {"type": "integer"},
+          "error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "current_revision": {"type": "integer"}}, "additionalProperties": false}
+        },
+        "required": ["ok"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "plan_list",
+      "description": "List saved LoRA training plans.",
+      "handler": "python",
+      "permissions": ["data.read"],
+      "input_schema": {"type": "object", "properties": {}, "additionalProperties": false},
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {"type": "boolean"},
+          "plans": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": "string"},
+                "name": {"type": "string"},
+                "dataset_id": {"type": "string"},
+                "arch": {"type": "string"},
+                "base_model": {"type": "string"},
+                "rank": {"type": "integer"},
+                "steps": {"type": "integer"},
+                "learning_rate": {"type": "number"},
+                "resolution": {"type": "integer"},
+                "revision": {"type": "integer"}
+              },
+              "additionalProperties": false
+            }
+          },
+          "error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}, "additionalProperties": false}
+        },
+        "required": ["ok"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "plan_save",
+      "description": "Create or update a Flux / Wan 2.1 / SDXL LoRA training plan.",
+      "handler": "python",
+      "permissions": ["data.read", "data.write"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "plan_id": {"type": "string", "maxLength": 64},
+          "name": {"type": "string", "maxLength": 120},
+          "dataset_id": {"type": "string", "maxLength": 64},
+          "arch": {"type": "string", "enum": ["flux", "wan21", "sdxl"]},
+          "base_model": {"type": "string", "maxLength": 240},
+          "rank": {"type": "integer", "minimum": 4, "maximum": 128},
+          "steps": {"type": "integer", "minimum": 50, "maximum": 20000},
+          "learning_rate": {"type": "number", "minimum": 0.000001, "maximum": 0.01},
+          "resolution": {"type": "integer", "enum": [512, 768, 1024]},
+          "expected_revision": {"type": "integer", "minimum": 0}
+        },
+        "required": ["name", "dataset_id", "arch", "base_model", "rank", "steps", "learning_rate", "resolution"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {"type": "boolean"},
+          "plan_id": {"type": "string"},
+          "revision": {"type": "integer"},
+          "error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "current_revision": {"type": "integer"}}, "additionalProperties": false}
+        },
+        "required": ["ok"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "preflight",
+      "description": "Validate dataset files, caption stems, config, and ostris/ai-toolkit runtime before training.",
+      "handler": "python",
+      "permissions": ["data.read"],
+      "input_schema": {
+        "type": "object",
+        "properties": {"plan_id": {"type": "string", "maxLength": 64}},
+        "required": ["plan_id"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {"type": "boolean"},
+          "ready": {"type": "boolean"},
+          "issues": {
+            "type": "array",
+            "maxItems": 40,
+            "items": {
+              "type": "object",
+              "properties": {"level": {"type": "string", "enum": ["error", "warning", "info"]}, "message": {"type": "string"}},
+              "additionalProperties": false
+            }
+          },
+          "error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}, "additionalProperties": false}
+        },
+        "required": ["ok"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "train_lora",
+      "description": "Launch ostris/ai-toolkit LoRA training in the isolated GPU runtime (long job; requires GPU lease).",
+      "handler": "python",
+      "permissions": ["data.read", "data.write", "gpu.use"],
+      "input_schema": {
+        "type": "object",
+        "properties": {"plan_id": {"type": "string", "maxLength": 64}},
+        "required": ["plan_id"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {"type": "boolean"},
+          "run_id": {"type": "string"},
+          "relative_path": {"type": "string"},
+          "sha256": {"type": "string"},
+          "bytes": {"type": "integer"},
+          "error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}, "additionalProperties": false}
+        },
+        "required": ["ok"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "run_list",
+      "description": "List completed and active LoRA training runs.",
+      "handler": "python",
+      "permissions": ["data.read"],
+      "input_schema": {"type": "object", "properties": {}, "additionalProperties": false},
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {"type": "boolean"},
+          "runs": {
+            "type": "array",
+            "maxItems": 80,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": "string"},
+                "plan_id": {"type": "string"},
+                "status": {"type": "string"},
+                "relative_path": {"type": "string"},
+                "sha256": {"type": "string"},
+                "created_at": {"type": "integer"}
+              },
+              "additionalProperties": false
+            }
+          },
+          "error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}, "additionalProperties": false}
+        },
+        "required": ["ok"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "runtime_status",
+      "description": "Check whether isolated ostris/ai-toolkit checkout and Python venv are installed (installs nothing).",
+      "handler": "python",
+      "permissions": ["data.read"],
+      "input_schema": {"type": "object", "properties": {}, "additionalProperties": false},
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {"type": "boolean"},
+          "ready": {"type": "boolean"},
+          "missing": {"type": "array", "maxItems": 20, "items": {"type": "string"}},
+          "steps": {"type": "array", "maxItems": 20, "items": {"type": "string"}},
+          "error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}, "additionalProperties": false}
+        },
+        "required": ["ok"],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "source": {
+    "kind": "local"
+  }
+}
