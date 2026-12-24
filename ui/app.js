@@ -18,7 +18,11 @@ function banner(msg, danger = false) {
 }
 
 async function api(tool, args = {}) {
-  const res = await host.invoke(tool, args);
+  const raw = await host.invoke(tool, args);
+  const res =
+    raw && typeof raw === 'object' && raw.result && typeof raw.result === 'object' && !Array.isArray(raw.result)
+      ? raw.result
+      : raw;
   if (res && res.ok === false) throw new Error(res.error?.message || res.error?.code || 'Error');
   return res;
 }
