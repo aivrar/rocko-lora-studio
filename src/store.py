@@ -100,6 +100,23 @@ def get_dataset(con: sqlite3.Connection, did: str) -> dict:
     }
 
 
+def _touch_app_state(con: sqlite3.Connection) -> None:
+    """Bump host app_state revision/timestamp if present so the Canvas refreshes cleanly."""
+    try:
+        has_table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_state'"
+        ).fetchone()
+        if has_table:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(app_state)").fetchall()}
+            now_s = int(time.time())
+            if "revision" in cols and "updated_at" in cols:
+                con.execute("UPDATE app_state SET revision = revision + 1, updated_at = ?", (now_s,))
+            elif "revision" in cols:
+                con.execute("UPDATE app_state SET revision = revision + 1")
+    except sqlite3.Error:
+        pass
+
+
 def save_dataset(con: sqlite3.Connection, a: dict) -> tuple[str, int]:
     did = a.get("dataset_id")
     exp = a.get("expected_revision")
@@ -107,26 +124,33 @@ def save_dataset(con: sqlite3.Connection, a: dict) -> tuple[str, int]:
     if len(encoded.encode("utf-8")) > 28_000:
         raise Fail("lora.too_large", "Serialized dataset items exceed 28 KB limit")
     now = time.time_ns()
-    if did:
-        row = con.execute("SELECT revision FROM lora_datasets WHERE id=?", (did,)).fetchone()
-        if row is None:
-            raise Fail("lora.not_found", f"Dataset {did!r} not found")
-        cur = int(row["revision"])
-        if exp is not None and cur != exp:
-            raise Fail("lora.revision_conflict", f"Expected rev {exp}, current is {cur}", current_revision=cur)
-        rev = cur + 1
-        con.execute(
-            "UPDATE lora_datasets SET name=?, trigger_word=?, folder=?, items_json=?, revision=?, updated_at_ns=? WHERE id=?",
-            (a["name"].strip(), a["trigger_word"].strip(), a["folder"].strip(), encoded, rev, now, did),
-        )
-    else:
-        did = "ds-" + uuid.uuid4().hex[:10]
-        rev = 1
-        con.execute(
-            "INSERT INTO lora_datasets VALUES (?,?,?,?,?,?,?)",
-            (did, a["name"].strip(), a["trigger_word"].strip(), a["folder"].strip(), encoded, rev, now),
-        )
-    con.commit()
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        if did:
+            row = con.execute("SELECT revision FROM lora_datasets WHERE id=?", (did,)).fetchone()
+            if row is None:
+                raise Fail("lora.not_found", f"Dataset {did!r} not found")
+            cur = int(row["revision"])
+            if exp is not None and cur != exp:
+                raise Fail("lora.revision_conflict", f"Expected rev {exp}, current is {cur}", current_revision=cur)
+            rev = cur + 1
+            con.execute(
+                "UPDATE lora_datasets SET name=?, trigger_word=?, folder=?, items_json=?, revision=?, updated_at_ns=? WHERE id=?",
+                (a["name"].strip(), a["trigger_word"].strip(), a["folder"].strip(), encoded, rev, now, did),
+            )
+        else:
+            did = "ds-" + uuid.uuid4().hex[:10]
+            rev = 1
+            con.execute(
+                "INSERT INTO lora_datasets VALUES (?,?,?,?,?,?,?)",
+                (did, a["name"].strip(), a["trigger_word"].strip(), a["folder"].strip(), encoded, rev, now),
+            )
+        _touch_app_state(con)
+        con.commit()
+    except BaseException:
+        if con.in_transaction:
+            con.rollback()
+        raise
     return did, rev
 
 
@@ -157,30 +181,37 @@ def get_plan(con: sqlite3.Connection, pid: str) -> dict:
 
 
 def save_plan(con: sqlite3.Connection, a: dict) -> tuple[str, int]:
-    get_dataset(con, a["dataset_id"])
     pid = a.get("plan_id")
     exp = a.get("expected_revision")
     now = time.time_ns()
-    if pid:
-        row = con.execute("SELECT revision FROM lora_plans WHERE id=?", (pid,)).fetchone()
-        if row is None:
-            raise Fail("lora.not_found", f"Plan {pid!r} not found")
-        cur = int(row["revision"])
-        if exp is not None and cur != exp:
-            raise Fail("lora.revision_conflict", f"Expected rev {exp}, current is {cur}", current_revision=cur)
-        rev = cur + 1
-        con.execute(
-            "UPDATE lora_plans SET name=?, dataset_id=?, arch=?, base_model=?, rank=?, steps=?, learning_rate=?, resolution=?, revision=?, updated_at_ns=? WHERE id=?",
-            (a["name"].strip(), a["dataset_id"], a["arch"], a["base_model"].strip(), a["rank"], a["steps"], a["learning_rate"], a["resolution"], rev, now, pid),
-        )
-    else:
-        pid = "plan-" + uuid.uuid4().hex[:10]
-        rev = 1
-        con.execute(
-            "INSERT INTO lora_plans VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (pid, a["name"].strip(), a["dataset_id"], a["arch"], a["base_model"].strip(), a["rank"], a["steps"], a["learning_rate"], a["resolution"], rev, now),
-        )
-    con.commit()
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        get_dataset(con, a["dataset_id"])
+        if pid:
+            row = con.execute("SELECT revision FROM lora_plans WHERE id=?", (pid,)).fetchone()
+            if row is None:
+                raise Fail("lora.not_found", f"Plan {pid!r} not found")
+            cur = int(row["revision"])
+            if exp is not None and cur != exp:
+                raise Fail("lora.revision_conflict", f"Expected rev {exp}, current is {cur}", current_revision=cur)
+            rev = cur + 1
+            con.execute(
+                "UPDATE lora_plans SET name=?, dataset_id=?, arch=?, base_model=?, rank=?, steps=?, learning_rate=?, resolution=?, revision=?, updated_at_ns=? WHERE id=?",
+                (a["name"].strip(), a["dataset_id"], a["arch"], a["base_model"].strip(), a["rank"], a["steps"], a["learning_rate"], a["resolution"], rev, now, pid),
+            )
+        else:
+            pid = "plan-" + uuid.uuid4().hex[:10]
+            rev = 1
+            con.execute(
+                "INSERT INTO lora_plans VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (pid, a["name"].strip(), a["dataset_id"], a["arch"], a["base_model"].strip(), a["rank"], a["steps"], a["learning_rate"], a["resolution"], rev, now),
+            )
+        _touch_app_state(con)
+        con.commit()
+    except BaseException:
+        if con.in_transaction:
+            con.rollback()
+        raise
     return pid, rev
 
 

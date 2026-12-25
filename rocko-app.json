@@ -10,7 +10,7 @@
   "python": {
     "version": "3.14.7",
     "entrypoint": "src/main.py",
-    "requirements": ["PyYAML==6.0.3"]
+    "requirements": []
   },
   "resources": {
     "gpu": false,

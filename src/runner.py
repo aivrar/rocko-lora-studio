@@ -5,7 +5,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import subprocess
+import threading
+import time
 
 STEPS = [
     "Clone https://github.com/ostris/ai-toolkit into data/runtime/ai-toolkit/ (strictly on E:).",
@@ -15,6 +19,77 @@ STEPS = [
 ]
 
 STEP_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
+CHECKPOINT_STEP_RE = re.compile(r"(\d+)(?=\.safetensors$)")
+
+
+def _terminate_group(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except Exception:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=5)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+
+
+def _stage_dataset_copy(dataset: dict, dataset_dir: Path, staged_dir: Path) -> Path:
+    """Stage dataset images and captions inside work_dir so user files in dataset_dir are never overwritten."""
+    staged_dir.mkdir(parents=True, exist_ok=True)
+    base = dataset_dir.resolve()
+    for idx, item in enumerate(dataset["items"]):
+        rel_name = str(item["filename"]).replace("\\", "/").lstrip("/")
+        src_img = (dataset_dir / rel_name).resolve()
+        if not src_img.is_relative_to(base) or not src_img.is_file():
+            raise RuntimeError(f"Dataset image missing or outside dataset folder: {item['filename']}")
+        flat_stem = f"{idx:04d}_{src_img.stem}"
+        dst_img = staged_dir / f"{flat_stem}{src_img.suffix}"
+        try:
+            os.link(src_img, dst_img)
+        except OSError:
+            shutil.copy2(src_img, dst_img)
+        (staged_dir / f"{flat_stem}.txt").write_text(str(item["caption"]), encoding="utf-8")
+    return staged_dir
+
+
+def _checkpoint_sort_key(path: Path) -> tuple[int, int, str]:
+    m = CHECKPOINT_STEP_RE.search(path.name)
+    step = int(m.group(1)) if m else -1
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        mtime = 0
+    return (step, mtime, path.name)
 
 
 def check_runtime(app_dir: Path) -> tuple[Path | None, Path | None, list[str]]:
@@ -68,58 +143,109 @@ def build_config(plan: dict, dataset: dict, dataset_dir: Path, out_dir: Path) ->
     }
 
 
-def run_training(app_dir: Path, plan: dict, dataset: dict, dataset_dir: Path, run_id: str, gpu_device: str | None, report) -> Path:
+def run_training(
+    app_dir: Path,
+    plan: dict,
+    dataset: dict,
+    dataset_dir: Path,
+    run_id: str,
+    gpu_device: str | None,
+    report,
+    timeout_seconds: float = 14000.0,
+) -> Path:
     py, script, missing = check_runtime(app_dir)
     if missing or py is None or script is None:
         raise RuntimeError("ai-toolkit runtime missing: " + ", ".join(missing))
 
     work_dir = app_dir / "data" / "outputs" / run_id
     work_dir.mkdir(parents=True, exist_ok=True)
-    # Materialize caption .txt sidecars safely inside dataset_dir
-    for item in dataset["items"]:
-        stem = Path(item["filename"]).stem
-        (dataset_dir / f"{stem}.txt").write_text(item["caption"], encoding="utf-8")
+    cache_dir = app_dir / "data" / "runtime" / "cache"
+    for sub in (cache_dir, cache_dir / "tmp", cache_dir / "hf", cache_dir / "torch", cache_dir / "pip"):
+        sub.mkdir(parents=True, exist_ok=True)
+
+    # Stage images + captions on an isolated copy inside work_dir so user .txt
+    # caption files in data/datasets/ are never overwritten.
+    staged_dir = _stage_dataset_copy(dataset, dataset_dir, work_dir / "dataset_staged")
 
     cfg_path = work_dir / "config.json"
-    cfg = build_config(plan, dataset, dataset_dir, work_dir)
+    cfg = build_config(plan, dataset, staged_dir, work_dir)
     cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
+    cache_str = str(cache_dir)
+    tmp_str = str(cache_dir / "tmp")
     env = {
         "PATH": os.environ.get("PATH", ""),
-        "TEMP": str(work_dir),
-        "TMP": str(work_dir),
-        "TMPDIR": str(work_dir),
+        "HOME": cache_str,
+        "USERPROFILE": cache_str,
+        "TEMP": tmp_str,
+        "TMP": tmp_str,
+        "TMPDIR": tmp_str,
+        "HF_HOME": str(cache_dir / "hf"),
+        "TORCH_HOME": str(cache_dir / "torch"),
+        "PIP_CACHE_DIR": str(cache_dir / "pip"),
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
+        "PYTHONNOUSERSITE": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
     }
-    if gpu_device:
-        env["CUDA_VISIBLE_DEVICES"] = str(gpu_device).removeprefix("cuda:")
+    if os.environ.get("SYSTEMROOT"):
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    if gpu_device not in (None, ""):
+        raw_dev = str(gpu_device).strip()
+        cleaned = raw_dev[5:] if raw_dev.lower().startswith("cuda:") else raw_dev
+        if cleaned:
+            env["CUDA_VISIBLE_DEVICES"] = cleaned
 
-    proc = subprocess.Popen(
-        [str(py), str(script), str(cfg_path)],
-        cwd=str(script.parent),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        env=env,
-    )
+    popen_kwargs: dict = {
+        "cwd": str(script.parent),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "env": env,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen([str(py), str(script), str(cfg_path)], **popen_kwargs)
     assert proc.stdout is not None
     tail: list[str] = []
-    for line in proc.stdout:
-        s = line.strip()
-        if s:
-            tail = (tail + [s])[-10:]
-            m = STEP_RE.search(s)
-            if m:
-                cur, tot = int(m.group(1)), max(1, int(m.group(2)))
-                if tot == int(plan["steps"]):
-                    report(min(98.0, (cur / tot) * 95.0), f"Step {cur}/{tot}")
-    rc = proc.wait()
+    timed_out = threading.Event()
+    deadline = time.monotonic() + max(1.0, float(timeout_seconds))
+
+    def _watchdog() -> None:
+        while proc.poll() is None:
+            if time.monotonic() >= deadline:
+                timed_out.set()
+                _terminate_group(proc)
+                return
+            time.sleep(0.5)
+
+    watcher = threading.Thread(target=_watchdog, daemon=True)
+    watcher.start()
+    try:
+        for line in proc.stdout:
+            s = line.strip()
+            if s:
+                tail = (tail + [s])[-10:]
+                m = STEP_RE.search(s)
+                if m:
+                    cur, tot = int(m.group(1)), max(1, int(m.group(2)))
+                    if tot == int(plan["steps"]):
+                        report(min(98.0, (cur / tot) * 95.0), f"Step {cur}/{tot}")
+        rc = proc.wait()
+    finally:
+        _terminate_group(proc)
+        watcher.join(timeout=1.0)
+
+    if timed_out.is_set():
+        raise RuntimeError(f"ai-toolkit training exceeded {int(timeout_seconds)}s timeout and was stopped")
     if rc != 0:
         raise RuntimeError(f"ai-toolkit exited {rc}: {' | '.join(tail[-3:])[:260]}")
 
-    weights = sorted(work_dir.rglob("*.safetensors"))
+    weights = sorted(work_dir.rglob("*.safetensors"), key=_checkpoint_sort_key)
     if not weights:
         raise RuntimeError("Training completed without producing a .safetensors LoRA file")
     return weights[-1]
