@@ -1,21 +1,71 @@
-# Rocko LoRA Studio
+<div align="center">
+  <a href="https://agentrocko.com/">
+    <img src="docs/assets/hero.png" alt="Rocko LoRA Studio — Official Agent Rocko App" width="100%" />
+  </a>
 
-[![Agent Rocko App](https://img.shields.io/badge/Agent%20Rocko-App%20v1.5-3159ff?style=flat-square)](https://github.com/aivrar/AgentRocko)
-[![License: MIT](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
+  <h1>Rocko LoRA Studio</h1>
 
-Local LoRA training studio for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) ([agentrocko.com](https://agentrocko.com)), wrapping [`ostris/ai-toolkit`](https://github.com/ostris/ai-toolkit) for **Flux**, **Wan 2.1**, and **SDXL** LoRA training with dataset captioning, preflight checks, and GPU-leased background jobs.
+  <p><strong>Local Flux, Wan 2.1, and SDXL LoRA training studio for Agent Rocko wrapping ostris/ai-toolkit with dataset captioning and GPU jobs.</strong></p>
 
-## Features
+  <p>
+    <a href="https://github.com/aivrar/rocko-lora-studio/releases/latest"><img src="https://img.shields.io/github/v/release/aivrar/rocko-lora-studio?style=flat-square&color=3159ff" alt="Latest Release" /></a>
+    <a href="https://github.com/aivrar/AgentRocko"><img src="https://img.shields.io/badge/Agent%20Rocko-App%20v1.5-3159ff?style=flat-square" alt="Agent Rocko App" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
+    <a href="https://github.com/aivrar/rocko-lora-studio/wiki"><img src="https://img.shields.io/badge/docs-Wiki-0ea5e9?style=flat-square" alt="App Wiki" /></a>
+  </p>
 
-- **Flux, Wan 2.1 & SDXL Training:** Prepare image/video datasets, manage captions, validate configs, and launch tracked GPU training jobs from Canvas or agent chat.
+  <p>
+    <a href="https://github.com/aivrar/AgentRocko"><strong>Agent Rocko Hub</strong></a> ·
+    <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
+    <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-lora-studio/wiki"><strong>App Wiki</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-lora-studio/releases"><strong>Releases (<code>v0.1.0</code>)</strong></a> ·
+    <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 7 Rocko Apps</strong></a>
+  </p>
+</div>
+
+---
+
+## What It Does
+
+**Rocko LoRA Studio** (`v0.1.0`) brings dedicated image and video LoRA training to [**Agent Rocko**](https://github.com/aivrar/AgentRocko) by wrapping [`ostris/ai-toolkit`](https://github.com/ostris/ai-toolkit):
+
+- **Flux, Wan 2.1 & SDXL Training:** Prepare image/video datasets, manage captions, validate training plans, and launch tracked GPU jobs from Canvas or agent chat.
 - **Zero-Bloat Base Install:** The controller uses Python stdlib only and installs in seconds.
-- **Isolated App-Local GPU Runtime:** PyTorch, CUDA wheels, and `ostris/ai-toolkit` stay strictly inside the app's own `data/runtime/` folder when you choose to set them up — keeping Agent Rocko's core clean.
-- **ComfyUI & VME Ready:** Trained `.safetensors` LoRA weights are exported with SHA-256 verification under `data/outputs/`, ready for ComfyUI or creative workflows.
+- **Isolated App-Local GPU Runtime:** PyTorch, CUDA wheels, and `ostris/ai-toolkit` stay strictly inside the app's own `data/runtime/` folder when you choose to set them up.
+- **ComfyUI & VME Ready:** Trained `.safetensors` LoRA weights are exported with SHA-256 verification under `data/outputs/`, ready for Agent Rocko's native ComfyUI and Video & Motion Editor pipelines.
+
+> Looking for multi-modal LLM QLoRA/DPO/GRPO, ACE-Step 1.5 music LoRA, TTS voice, or Whisper ASR training too? Check out [**Rocko Train Studio**](https://github.com/aivrar/rocko-train-studio).
 
 ## Install in Agent Rocko
 
-1. Open [**Agent Rocko**](https://github.com/aivrar/AgentRocko) → **Apps → Discover**.
-2. Search `rocko-lora-studio` (or `topic:agent-rocko-app`) and click **Install**.
+1. Download or launch [**Agent Rocko**](https://github.com/aivrar/AgentRocko/releases/latest) ([agentrocko.com](https://agentrocko.com/)).
+2. Open **Apps → Discover**, search `rocko-lora-studio` (or `topic:agent-rocko-app`), and click **Install**.
 3. Click **Open in Canvas** to configure datasets and set up the isolated training runtime.
 
-Learn more at [agentrocko.com](https://agentrocko.com) · [Agent Rocko](https://github.com/aivrar/AgentRocko).
+## Agent Tools Exposed
+
+`dataset_list`, `dataset_get`, `dataset_save`, `plan_list`, `plan_save`, `preflight`, `train_lora`, `run_list`, `runtime_status`.
+
+---
+
+## Part of the Agent Rocko Ecosystem
+
+This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) — an open-source, MIT-licensed local-first multi-agent AI desktop workspace for Windows and Linux. Install any official app directly from **Apps → Discover** inside Agent Rocko or browse [`topic:agent-rocko-app`](https://github.com/topics/agent-rocko-app).
+
+| Project | Version | What It Does | Links |
+| --- | --- | --- | --- |
+| [**Agent Rocko**](https://github.com/aivrar/AgentRocko) | **Core Hub** | Local-first multi-agent AI desktop workspace (Windows & Linux), Canvas apps & GPU creative studios | [Website](https://agentrocko.com/) · [Wiki](https://github.com/aivrar/AgentRocko/wiki) · [Windows `.exe`](https://github.com/aivrar/AgentRocko/releases/latest) |
+| [**Rocko App Manager**](https://github.com/aivrar/rocko-app-manager) | `v1.2.0` | Starter hub & visual App Builder — pin apps, wrap GitHub repos, design `rocko-app.json` blueprints | [Wiki](https://github.com/aivrar/rocko-app-manager/wiki) · [Releases](https://github.com/aivrar/rocko-app-manager/releases) |
+| [**Rocko DAW**](https://github.com/aivrar/rocko-daw) | `v0.2.3` | AI-native multi-track DAW — Web Audio synth, piano roll, MIDI, FluidSynth WAV, ACE Music V1 Flash | [Wiki](https://github.com/aivrar/rocko-daw/wiki) · [Releases](https://github.com/aivrar/rocko-daw/releases) |
+| [**Rocko 3D Studio**](https://github.com/aivrar/rocko-3d-studio) | `v0.1.0` | Image-to-3D GLB/PBR asset generator wrapping `microsoft/TRELLIS.2` with Canvas 3D preview | [Wiki](https://github.com/aivrar/rocko-3d-studio/wiki) · [Releases](https://github.com/aivrar/rocko-3d-studio/releases) |
+| **Rocko LoRA Studio** *(this app)* | `v0.1.0` | Flux, Wan 2.1, and SDXL LoRA training studio wrapping `ostris/ai-toolkit` with captioning | [Wiki](https://github.com/aivrar/rocko-lora-studio/wiki) · [Releases](https://github.com/aivrar/rocko-lora-studio/releases) |
+| [**Rocko Talking Studio**](https://github.com/aivrar/rocko-talking-studio) | `v0.1.0` | Audio-driven lip-sync talking-head video studio wrapping `TMElyralab/MuseTalk` + native TTS | [Wiki](https://github.com/aivrar/rocko-talking-studio/wiki) · [Releases](https://github.com/aivrar/rocko-talking-studio/releases) |
+| [**Rocko Torrent**](https://github.com/aivrar/rocko-torrent) | `v0.1.0` | BitTorrent & open-weight AI model downloader — PirateFace, NostrFace, AcademicTorrents, magnets & optional seeding | [Wiki](https://github.com/aivrar/rocko-torrent/wiki) · [Releases](https://github.com/aivrar/rocko-torrent/releases) |
+| [**Rocko Train Studio**](https://github.com/aivrar/rocko-train-studio) | `v0.1.0` | Full-spectrum local trainer — LLM QLoRA/GRPO, VLM, ACE-Step 1.5, TTS, Whisper, diffusion & GGUF export | [Wiki](https://github.com/aivrar/rocko-train-studio/wiki) · [Releases](https://github.com/aivrar/rocko-train-studio/releases) |
+
+> **Explore more:** [agentrocko.com](https://agentrocko.com/) · [User Manual](https://agentrocko.com/manual/) · [All Projects](https://agentrocko.com/projects/) · [Rocko Apps Guide](https://github.com/aivrar/AgentRocko/wiki/Rocko-Apps)
+
+## License
+
+MIT — see [LICENSE](LICENSE).
