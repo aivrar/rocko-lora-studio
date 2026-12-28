@@ -2,7 +2,7 @@
   "schema_version": 1,
   "app_id": "rocko-lora-studio",
   "name": "Rocko LoRA Studio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Dataset preparation, captioning, and Flux / Wan 2.1 / SDXL LoRA training studio wrapping ostris/ai-toolkit in an isolated GPU runtime.",
   "tier": 2,
   "uses_rocko_components": [],
