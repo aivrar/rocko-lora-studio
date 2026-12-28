@@ -79,8 +79,8 @@ def plan_list(_a: dict, ctx: dict) -> dict:
 
 def plan_save(a: dict, ctx: dict) -> dict:
     _writable(ctx)
-    if a.get("arch") not in ("flux", "wan21", "sdxl"):
-        raise Fail("lora.invalid", "arch must be flux, wan21, or sdxl")
+    if a.get("arch") not in runner.SUPPORTED_ARCHS:
+        raise Fail("lora.invalid", f"arch must be one of: {', '.join(runner.SUPPORTED_ARCHS)}")
     with closing(store.connect(ctx["db_path"], False)) as c:
         pid, rev = store.save_plan(c, a)
     return {"ok": True, "plan_id": pid, "revision": rev}

@@ -3,6 +3,31 @@ import { connect } from './bridge.js';
 const APP_ID = 'rocko-lora-studio';
 const $ = (id) => document.getElementById(id);
 
+const ARCH_LABELS = {
+  flux2: 'FLUX.2 / FLUX.1-dev',
+  wan22: 'Wan 2.2 Video',
+  qwen_image: 'Qwen-Image',
+  ltx_video: 'LTX-Video',
+  hunyuan_video: 'HunyuanVideo',
+  z_image: 'Z-Image Turbo',
+  flux: 'Flux',
+  wan21: 'Wan 2.1',
+  sdxl: 'SDXL',
+};
+
+const DEFAULT_MODELS = {
+  flux2: 'data/models/flux2-dev',
+  wan22: 'data/models/wan22-t2v-14b',
+  qwen_image: 'data/models/qwen-image',
+  ltx_video: 'data/models/ltx-video',
+  hunyuan_video: 'data/models/hunyuan-video',
+  z_image: 'data/models/z-image-turbo',
+  flux: 'data/models/flux-dev',
+  wan21: 'data/models/wan21-t2v',
+  sdxl: 'data/models/sdxl-base-1.0',
+};
+const DEFAULT_MODEL_SET = new Set(Object.values(DEFAULT_MODELS));
+
 let host = null;
 let datasets = [];
 let plans = [];
@@ -110,7 +135,7 @@ function renderPlans() {
     const row = document.createElement('div');
     row.className = 'list-item' + (selectedPlan?.id === pl.id ? ' selected' : '');
     const left = document.createElement('div');
-    left.textContent = `${pl.name} (${pl.arch}, r=${pl.rank}, ${pl.steps} steps)`;
+    left.textContent = `${pl.name} (${ARCH_LABELS[pl.arch] || pl.arch}, r=${pl.rank}, ${pl.steps} steps)`;
     const badge = document.createElement('span');
     badge.className = 'pill';
     badge.textContent = `${pl.resolution}px`;
@@ -182,7 +207,19 @@ $('btn-save-ds').addEventListener('click', async () => {
     banner(e.message, true);
   }
 });
-$('btn-new-plan').addEventListener('click', () => { selectedPlan = null; $('pl-name').value = ''; });
+$('pl-arch').addEventListener('change', () => {
+  const cur = $('pl-model').value.trim();
+  const next = DEFAULT_MODELS[$('pl-arch').value];
+  if (next && (!cur || DEFAULT_MODEL_SET.has(cur))) {
+    $('pl-model').value = next;
+  }
+});
+$('btn-new-plan').addEventListener('click', () => {
+  selectedPlan = null;
+  $('pl-name').value = '';
+  const def = DEFAULT_MODELS[$('pl-arch').value];
+  if (def) $('pl-model').value = def;
+});
 $('btn-save-plan').addEventListener('click', async () => {
   try {
     const payload = {

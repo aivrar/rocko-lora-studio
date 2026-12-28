@@ -1,6 +1,6 @@
 ---
 name: rocko-lora-studio
-description: "Curate captioned image or video datasets, preflight Flux, Wan 2.1 and SDXL plans, and track isolated GPU LoRA training."
+description: "Curate captioned image or video datasets, preflight FLUX.2, Wan 2.2, Qwen-Image, LTX-Video, HunyuanVideo, Z-Image, Flux, Wan 2.1 and SDXL plans, and track isolated GPU LoRA training."
 ---
 
 # Rocko LoRA Studio
@@ -32,7 +32,7 @@ Read plan_list and compare existing plans by dataset ID, architecture and base m
 {"name":"Ceramic pilot","dataset_id":"<saved ID>","arch":"sdxl","base_model":"<approved SDXL checkpoint>","rank":16,"steps":300,"learning_rate":0.0001,"resolution":768}
 ```
 
-These are trial settings. Use wan21 for compatible Wan 2.1 training and flux for Flux. Review resolution against source detail and memory. Moving from 512 to 1024 quadruples pixel count at constant aspect ratio. For a plan update include plan_id and its own latest revision. A dataset revision cannot stand in for it.
+These are trial settings. Use `flux2`, `wan22`, `qwen_image`, `ltx_video`, `hunyuan_video`, or `z_image` for modern 2025/2026 architectures, or `flux`, `wan21`, and `sdxl` for legacy checkpoints. Review resolution against source detail and memory. Moving from 512 to 1024 quadruples pixel count at constant aspect ratio. For a plan update include plan_id and its own latest revision. A dataset revision cannot stand in for it.
 
 Run preflight on the saved plan_id. Resolve missing media in the dataset, mismatched stems in captions, invalid configuration in the plan and missing packages in the isolated runtime. Repeat after any change. Check run_list for existing work and confirm the user authorized GPU time. With a lease and clean checks call train_lora once. Capture the returned job identity and correlate with run_list after dispatch or a lost response. Avoid launching a duplicate when status is uncertain.
 
@@ -72,9 +72,9 @@ List saved LoRA training plans.
 
 ### plan_save
 
-Create or update a Flux / Wan 2.1 / SDXL LoRA training plan.
+Create or update a FLUX.2 / Wan 2.2 / Qwen-Image / LTX-Video / HunyuanVideo / Z-Image / Flux / Wan 2.1 / SDXL LoRA training plan.
 
-`{plan_id?:text≤64, name:text≤120, dataset_id:text≤64, arch:flux|wan21|sdxl, base_model:text≤240, rank:integer 4..128, steps:integer 50..20000, learning_rate:number 1e-06..0.01, resolution:512|768|1024, expected_revision?:integer 0..∞}`
+`{plan_id?:text≤64, name:text≤120, dataset_id:text≤64, arch:flux2|flux|wan22|wan21|qwen_image|ltx_video|hunyuan_video|z_image|sdxl, base_model:text≤240, rank:integer 4..128, steps:integer 50..20000, learning_rate:number 1e-06..0.01, resolution:512|768|1024, expected_revision?:integer 0..∞}`
 
 ### preflight
 

@@ -48,23 +48,29 @@
 
       <section class="panel stack">
         <div class="row" style="justify-content:space-between">
-          <strong>2. Training Plans (Flux / Wan 2.1 / SDXL)</strong>
+          <strong>2. Training Plans (FLUX.2 / Wan 2.2 / Qwen-Image / Video / SDXL)</strong>
           <button id="btn-new-plan" class="btn" type="button">+ New Plan</button>
         </div>
         <div id="plan-list" class="stack"></div>
         <div class="stack">
-          <label class="field">Plan Name <input id="pl-name" class="field" placeholder="Flux Dev Rank 16"></label>
+          <label class="field">Plan Name <input id="pl-name" class="field" placeholder="FLUX.2 Dev Rank 16"></label>
           <div class="row">
             <label class="field grow">Dataset <select id="pl-ds" class="field"></select></label>
             <label class="field grow">Architecture
               <select id="pl-arch" class="field">
+                <option value="flux2">FLUX.2 / FLUX.1-dev</option>
+                <option value="wan22">Wan 2.2 Video</option>
+                <option value="qwen_image">Qwen-Image</option>
+                <option value="ltx_video">LTX-Video</option>
+                <option value="hunyuan_video">HunyuanVideo</option>
+                <option value="z_image">Z-Image Turbo</option>
                 <option value="flux">Flux (16+ GB VRAM)</option>
                 <option value="wan21">Wan 2.1 Video LoRA</option>
                 <option value="sdxl">SDXL</option>
               </select>
             </label>
           </div>
-          <label class="field">Local Base Model Path <input id="pl-model" class="field" value="data/models/flux-dev"></label>
+          <label class="field">Local Base Model Path <input id="pl-model" class="field" value="data/models/flux2-dev"></label>
           <div class="row">
             <label class="field grow">Rank <input id="pl-rank" class="field" type="number" min="4" max="128" value="16"></label>
             <label class="field grow">Steps <input id="pl-steps" class="field" type="number" min="50" max="20000" value="1000"></label>

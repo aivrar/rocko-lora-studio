@@ -21,6 +21,21 @@ STEPS = [
 STEP_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
 CHECKPOINT_STEP_RE = re.compile(r"(\d+)(?=\.safetensors$)")
 
+SUPPORTED_ARCHS = (
+    "flux2",
+    "flux",
+    "wan22",
+    "wan21",
+    "qwen_image",
+    "ltx_video",
+    "hunyuan_video",
+    "z_image",
+    "sdxl",
+)
+
+_QUANTIZE_TE_ARCHS = frozenset({"flux2", "qwen_image"})
+_LOW_VRAM_ARCHS = frozenset({"flux2", "wan22", "qwen_image", "ltx_video", "hunyuan_video", "z_image"})
+
 
 def _terminate_group(proc: subprocess.Popen[str]) -> None:
     if proc.poll() is not None:
@@ -106,7 +121,9 @@ def check_runtime(app_dir: Path) -> tuple[Path | None, Path | None, list[str]]:
 
 def build_config(plan: dict, dataset: dict, dataset_dir: Path, out_dir: Path) -> dict:
     arch = plan["arch"]
-    model_cfg = {
+    if arch not in SUPPORTED_ARCHS:
+        raise ValueError(f"Unsupported architecture: {arch}")
+    model_cfg: dict = {
         "name_or_path": plan["base_model"],
         "quantize": True,
     }
@@ -114,8 +131,12 @@ def build_config(plan: dict, dataset: dict, dataset_dir: Path, out_dir: Path) ->
         model_cfg["is_flux"] = True
     elif arch == "sdxl":
         model_cfg["is_xl"] = True
-    elif arch == "wan21":
-        model_cfg["arch"] = "wan21"
+    else:
+        model_cfg["arch"] = arch
+        if arch in _LOW_VRAM_ARCHS:
+            model_cfg["low_vram"] = True
+        if arch in _QUANTIZE_TE_ARCHS:
+            model_cfg["quantize_te"] = True
 
     return {
         "job": "extension",
