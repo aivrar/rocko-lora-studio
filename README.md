@@ -5,7 +5,7 @@
 
   <h1>Rocko LoRA Studio</h1>
 
-  <p><strong>Local FLUX.2, Wan 2.2, Qwen-Image, LTX-Video, HunyuanVideo, Z-Image, Flux, Wan 2.1, and SDXL LoRA training studio for Agent Rocko wrapping ostris/ai-toolkit with dataset captioning and GPU jobs.</strong></p>
+  <p><strong>Local FLUX.2, Wan 2.2, Qwen-Image, LTX-Video, HunyuanVideo, Z-Image, Flux, Wan 2.1, and SDXL LoRA training studio for Agent Rocko wrapping ostris/ai-toolkit with 1-click isolated runtime install, dataset captioning, and GPU jobs.</strong></p>
 
   <p>
     <a href="https://github.com/aivrar/rocko-lora-studio/releases/latest"><img src="https://img.shields.io/github/v/release/aivrar/rocko-lora-studio?style=flat-square&color=3159ff" alt="Latest Release" /></a>
@@ -19,7 +19,7 @@
     <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
     <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
     <a href="https://github.com/aivrar/rocko-lora-studio/wiki"><strong>App Wiki</strong></a> ·
-    <a href="https://github.com/aivrar/rocko-lora-studio/releases"><strong>Releases (<code>v0.1.2</code>)</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-lora-studio/releases"><strong>Releases (<code>v0.2.0</code>)</strong></a> ·
     <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 11 Rocko Apps</strong></a>
   </p>
 </div>
@@ -28,11 +28,12 @@
 
 ## What It Does
 
-**Rocko LoRA Studio** (`v0.1.2`) brings dedicated image and video LoRA training to [**Agent Rocko**](https://github.com/aivrar/AgentRocko) by wrapping [`ostris/ai-toolkit`](https://github.com/ostris/ai-toolkit):
+**Rocko LoRA Studio** (`v0.2.0`) brings dedicated image and video LoRA training to [**Agent Rocko**](https://github.com/aivrar/AgentRocko) by wrapping [`ostris/ai-toolkit`](https://github.com/ostris/ai-toolkit) (MIT):
 
+- **1-Click Isolated `ostris/ai-toolkit` Installer:** Accept the MIT license in Canvas (or call `runtime_install` with `accept_license: true`) to shallow-clone `ostris/ai-toolkit`, build an isolated venv under `data/runtime/venv/` (reusing system CUDA PyTorch when available to skip multi-GB re-downloads), verify `run.py` + `toolkit` imports, stream live installation logs/progress, and cleanly uninstall via `runtime_remove` (with active-job 409 protection).
 - **Modern Image & Video Architectures:** Train LoRAs for FLUX.2, Wan 2.2, Qwen-Image, LTX-Video, HunyuanVideo, and Z-Image Turbo alongside Flux, Wan 2.1, and SDXL — prepare datasets, manage captions, validate training plans, and launch tracked GPU jobs from Canvas or agent chat.
 - **Zero-Bloat Base Install:** The controller uses Python stdlib only and installs in seconds.
-- **Isolated App-Local GPU Runtime:** PyTorch, CUDA wheels, and `ostris/ai-toolkit` stay strictly inside the app's own `data/runtime/` folder when you choose to set them up.
+- **Isolated App-Local GPU Runtime:** PyTorch, wheels, temp files (`data/runtime/.tmp`), and `ostris/ai-toolkit` stay strictly inside the app's own `data/runtime/` folder — never touching `C:` or modifying shared Python.
 - **ComfyUI & VME Ready:** Trained `.safetensors` LoRA weights are exported with SHA-256 verification under `data/outputs/`, ready for Agent Rocko's native ComfyUI and Video & Motion Editor pipelines.
 
 > Looking for multi-modal LLM QLoRA/DPO/GRPO, ACE-Step 1.5 music LoRA, TTS voice, or Whisper ASR training too? Check out [**Rocko Train Studio**](https://github.com/aivrar/rocko-train-studio).
@@ -41,11 +42,11 @@
 
 1. Download or launch [**Agent Rocko**](https://github.com/aivrar/AgentRocko/releases/latest) ([agentrocko.com](https://agentrocko.com/)).
 2. Open **Apps → Discover**, search `rocko-lora-studio` (or `topic:agent-rocko-app`), and click **Install**.
-3. Click **Open in Canvas** to configure datasets and set up the isolated training runtime.
+3. Click **Open in Canvas**, check the MIT license box in the **ai-toolkit Runtime (1-Click Install)** banner, and click **Install ai-toolkit**.
 
 ## Agent Tools Exposed
 
-`dataset_list`, `dataset_get`, `dataset_save`, `plan_list`, `plan_save`, `preflight`, `train_lora`, `run_list`, `runtime_status`.
+`dataset_list`, `dataset_get`, `dataset_save`, `plan_list`, `plan_save`, `preflight`, `train_lora`, `run_list`, `runtime_status`, `runtime_install`, `runtime_install_status`, `runtime_remove`.
 
 ---
 
@@ -65,7 +66,7 @@ This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) �
 | [**Rocko CAD Studio**](https://github.com/aivrar/rocko-cad-studio) | `v0.2.2` | Code-first parametric mechanical CAD & 3D printing workbench in millimeters — 3D Canvas preview, printability checks, CadQuery scripts, opt-in OpenSCAD CLI bridge & binary STL/OBJ export | [Wiki](https://github.com/aivrar/rocko-cad-studio/wiki) · [Releases](https://github.com/aivrar/rocko-cad-studio/releases) |
 | [**Rocko Motion Studio**](https://github.com/aivrar/rocko-motion-studio) | `v0.2.1` | Code-first 60 FPS motion graphics, explainers & launch video workbench — 7 shot recipes incl. Ashen Core 3D cinematic shot, beat-synced timeline, Brand Kits, `brag_from_repo`, external renderer handoffs & VME export | [Wiki](https://github.com/aivrar/rocko-motion-studio/wiki) · [Releases](https://github.com/aivrar/rocko-motion-studio/releases) |
 | [**Rocko Code IDE**](https://github.com/aivrar/rocko-code-ide) | `v0.1.2` | VS Code-inspired co-driven codebase workbench — live diffs, SHA-256 locking, local Git, diagnostics, bounded runner & Stage 2 OpenVSCode status | [Wiki](https://github.com/aivrar/rocko-code-ide/wiki) · [Releases](https://github.com/aivrar/rocko-code-ide/releases) |
-| **Rocko LoRA Studio** *(this app)* | `v0.1.2` | Flux, Wan 2.1, and SDXL LoRA training studio wrapping `ostris/ai-toolkit` with captioning | [Wiki](https://github.com/aivrar/rocko-lora-studio/wiki) · [Releases](https://github.com/aivrar/rocko-lora-studio/releases) |
+| **Rocko LoRA Studio** *(this app)* | `v0.2.0` | FLUX.2, Wan 2.2, Qwen-Image, Video, Flux, Wan 2.1, and SDXL LoRA training studio with 1-click `ostris/ai-toolkit` runtime installer | [Wiki](https://github.com/aivrar/rocko-lora-studio/wiki) · [Releases](https://github.com/aivrar/rocko-lora-studio/releases) |
 | [**Rocko Talking Studio**](https://github.com/aivrar/rocko-talking-studio) | `v0.2.1` | Audio-driven lip-sync & portrait expression studio — MuseTalk lip-sync + LivePortrait expression/gaze/head-pose animation & combined pipeline | [Wiki](https://github.com/aivrar/rocko-talking-studio/wiki) · [Releases](https://github.com/aivrar/rocko-talking-studio/releases) |
 | [**Rocko Torrent**](https://github.com/aivrar/rocko-torrent) | `v0.1.3` | BitTorrent & open-weight AI model downloader — PirateFace, NostrFace, magnets, optional seeding & static GGUF safety scanning | [Wiki](https://github.com/aivrar/rocko-torrent/wiki) · [Releases](https://github.com/aivrar/rocko-torrent/releases) |
 | [**Rocko Train Studio**](https://github.com/aivrar/rocko-train-studio) | `v0.2.2` | Full-spectrum local trainer — LLM QLoRA/GRPO, VLM, ACE-Step 1.5, TTS, Whisper, diffusion + AnyFlow preset & pre-training GGUF safety checks | [Wiki](https://github.com/aivrar/rocko-train-studio/wiki) · [Releases](https://github.com/aivrar/rocko-train-studio/releases) |

@@ -2,8 +2,8 @@
   "schema_version": 1,
   "app_id": "rocko-lora-studio",
   "name": "Rocko LoRA Studio",
-  "version": "0.1.2",
-  "description": "Dataset preparation, captioning, and FLUX.2 / Wan 2.2 / Qwen-Image / LTX-Video / HunyuanVideo / Z-Image / Flux / Wan 2.1 / SDXL LoRA training studio wrapping ostris/ai-toolkit in an isolated GPU runtime.",
+  "version": "0.2.0",
+  "description": "Dataset preparation, captioning, 1-click ostris/ai-toolkit runtime installation, and FLUX.2 / Wan 2.2 / Qwen-Image / LTX-Video / HunyuanVideo / Z-Image / Flux / Wan 2.1 / SDXL LoRA training studio.",
   "tier": 2,
   "uses_rocko_components": [],
   "isolate_from_shared": true,
@@ -23,6 +23,7 @@
   "permissions": [
     "data.read",
     "data.write",
+    "network",
     "gpu.use"
   ],
   "tools": [
@@ -77,6 +78,9 @@
               },
               "message": {
                 "type": "string"
+              },
+              "status": {
+                "type": "integer"
               },
               "current_revision": {
                 "type": "integer"
@@ -162,6 +166,9 @@
               },
               "message": {
                 "type": "string"
+              },
+              "status": {
+                "type": "integer"
               }
             },
             "additionalProperties": false
@@ -256,6 +263,9 @@
               "message": {
                 "type": "string"
               },
+              "status": {
+                "type": "integer"
+              },
               "current_revision": {
                 "type": "integer"
               }
@@ -335,6 +345,9 @@
               },
               "message": {
                 "type": "string"
+              },
+              "status": {
+                "type": "integer"
               }
             },
             "additionalProperties": false
@@ -448,6 +461,9 @@
               "message": {
                 "type": "string"
               },
+              "status": {
+                "type": "integer"
+              },
               "current_revision": {
                 "type": "integer"
               }
@@ -463,7 +479,7 @@
     },
     {
       "name": "preflight",
-      "description": "Validate dataset files, caption stems, config, and ostris/ai-toolkit runtime before training.",
+      "description": "Validate dataset files, caption stems, config, and ostris/ai-toolkit runtime (including live install_status) before training.",
       "handler": "python",
       "permissions": [
         "data.read"
@@ -511,6 +527,67 @@
               "additionalProperties": false
             }
           },
+          "install_status": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "not_installed",
+                  "installing",
+                  "ready",
+                  "failed"
+                ]
+              },
+              "phase": {
+                "type": "string"
+              },
+              "progress_pct": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "pid": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "pid_alive": {
+                "type": "boolean"
+              },
+              "started_at": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "updated_at": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "finished_at": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "installed_commit": {
+                "type": "string"
+              },
+              "installed_path": {
+                "type": "string"
+              },
+              "reuse_system_torch": {
+                "type": "boolean"
+              },
+              "log_tail": {
+                "type": "array",
+                "maxItems": 60,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "error_message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
           "error": {
             "type": "object",
             "properties": {
@@ -519,6 +596,9 @@
               },
               "message": {
                 "type": "string"
+              },
+              "status": {
+                "type": "integer"
               }
             },
             "additionalProperties": false
@@ -578,6 +658,9 @@
               },
               "message": {
                 "type": "string"
+              },
+              "status": {
+                "type": "integer"
               }
             },
             "additionalProperties": false
@@ -643,6 +726,9 @@
               },
               "message": {
                 "type": "string"
+              },
+              "status": {
+                "type": "integer"
               }
             },
             "additionalProperties": false
@@ -656,7 +742,7 @@
     },
     {
       "name": "runtime_status",
-      "description": "Check whether isolated ostris/ai-toolkit checkout and Python venv are installed (installs nothing).",
+      "description": "Check whether isolated ostris/ai-toolkit checkout and Python venv are installed, including live install_status (installs nothing).",
       "handler": "python",
       "permissions": [
         "data.read"
@@ -689,6 +775,67 @@
               "type": "string"
             }
           },
+          "install_status": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "not_installed",
+                  "installing",
+                  "ready",
+                  "failed"
+                ]
+              },
+              "phase": {
+                "type": "string"
+              },
+              "progress_pct": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "pid": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "pid_alive": {
+                "type": "boolean"
+              },
+              "started_at": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "updated_at": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "finished_at": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "installed_commit": {
+                "type": "string"
+              },
+              "installed_path": {
+                "type": "string"
+              },
+              "reuse_system_torch": {
+                "type": "boolean"
+              },
+              "log_tail": {
+                "type": "array",
+                "maxItems": 60,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "error_message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
           "error": {
             "type": "object",
             "properties": {
@@ -697,6 +844,261 @@
               },
               "message": {
                 "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "runtime_install",
+      "description": "Start 1-click isolated background installation of MIT-licensed ostris/ai-toolkit into data/runtime/ (requires accept_license=true).",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write",
+        "network"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "accept_license": {
+            "type": "boolean",
+            "description": "Must be true to accept the MIT license for https://github.com/ostris/ai-toolkit."
+          },
+          "reuse_system_torch": {
+            "type": "boolean",
+            "description": "Create venv with --system-site-packages and skip redundant torch/torchvision/torchaudio pins when CUDA torch is already importable."
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "not_installed",
+              "installing",
+              "ready",
+              "failed"
+            ]
+          },
+          "phase": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pid_alive": {
+            "type": "boolean"
+          },
+          "started_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reuse_system_torch": {
+            "type": "boolean"
+          },
+          "installed_path": {
+            "type": "string"
+          },
+          "log_path": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "license": {
+                "type": "string"
+              },
+              "notice": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "runtime_install_status",
+      "description": "Inspect live progress, phase, PID liveness, log tail, and installed commit/path for ostris/ai-toolkit runtime installation.",
+      "handler": "python",
+      "permissions": [
+        "data.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "not_installed",
+              "installing",
+              "ready",
+              "failed"
+            ]
+          },
+          "phase": {
+            "type": "string"
+          },
+          "progress_pct": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "pid": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pid_alive": {
+            "type": "boolean"
+          },
+          "started_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updated_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "finished_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "installed_commit": {
+            "type": "string"
+          },
+          "installed_path": {
+            "type": "string"
+          },
+          "reuse_system_torch": {
+            "type": "boolean"
+          },
+          "log_tail": {
+            "type": "array",
+            "maxItems": 60,
+            "items": {
+              "type": "string"
+            }
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "runtime_remove",
+      "description": "Safely remove the isolated data/runtime/ directory (refuses with 409 if an install or training run is currently active).",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "data.write"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "removed": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "not_installed"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
               }
             },
             "additionalProperties": false

@@ -236,3 +236,8 @@ def finish_run(con: sqlite3.Connection, rid: str, ok: bool, rel: str = "", sha: 
 def list_runs(con: sqlite3.Connection) -> list[dict]:
     rows = con.execute("SELECT * FROM lora_runs ORDER BY created_at DESC LIMIT 80").fetchall()
     return [dict(r) for r in rows]
+
+
+def active_run_ids(con: sqlite3.Connection) -> list[str]:
+    rows = con.execute("SELECT id FROM lora_runs WHERE status = 'running' ORDER BY created_at DESC LIMIT 20").fetchall()
+    return [str(r["id"]) for r in rows]

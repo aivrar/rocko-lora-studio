@@ -1,6 +1,7 @@
 import { connect } from './bridge.js';
 
 const APP_ID = 'rocko-lora-studio';
+const POLL_MS = 1500;
 const $ = (id) => document.getElementById(id);
 
 const ARCH_LABELS = {
@@ -34,6 +35,9 @@ let plans = [];
 let runs = [];
 let selectedDs = null;
 let selectedPlan = null;
+let lastInstallStatus = null;
+let pollTimer = null;
+let logsPinnedOpen = false;
 
 function banner(msg, danger = false) {
   const el = $('banner');
@@ -48,8 +52,46 @@ async function api(tool, args = {}) {
     raw && typeof raw === 'object' && raw.result && typeof raw.result === 'object' && !Array.isArray(raw.result)
       ? raw.result
       : raw;
-  if (res && res.ok === false) throw new Error(res.error?.message || res.error?.code || 'Error');
+  if (res && res.ok === false) {
+    const err = new Error(res.error?.message || res.error?.code || 'Error');
+    err.code = res.error?.code || 'error';
+    err.details = res.error || {};
+    throw err;
+  }
   return res;
+}
+
+function stopInstallPolling() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function ensureInstallPolling() {
+  if (pollTimer !== null) return;
+  pollTimer = setInterval(() => {
+    pollInstallStatus().catch(() => {});
+  }, POLL_MS);
+}
+
+async function pollInstallStatus() {
+  const prevState = lastInstallStatus?.state;
+  const st = await api('runtime_install_status');
+  renderRuntimeBanner(st);
+  if (st.state === 'installing') {
+    ensureInstallPolling();
+  } else {
+    stopInstallPolling();
+    if (prevState === 'installing') {
+      if (st.state === 'ready') {
+        banner('ostris/ai-toolkit runtime is ready.');
+      } else if (st.state === 'failed') {
+        banner(st.error_message || 'ai-toolkit runtime installation failed.', true);
+      }
+      await refresh();
+    }
+  }
 }
 
 async function refresh() {
@@ -63,36 +105,110 @@ async function refresh() {
   plans = plR.plans || [];
   runs = rnR.runs || [];
 
-  $('rt-pill').textContent = rtR.ready ? 'ai-toolkit: Ready' : `ai-toolkit: Optional (${(rtR.missing || []).length} missing)`;
-  renderRuntimeDrawer(rtR);
+  const installStatus = rtR.install_status || {
+    state: rtR.ready ? 'ready' : 'not_installed',
+    phase: rtR.ready ? 'complete' : 'idle',
+    progress_pct: rtR.ready ? 100 : 0,
+    pid: 0,
+    pid_alive: false,
+    installed_commit: '',
+    installed_path: rtR.ready ? 'data/runtime/ai-toolkit' : '',
+    log_tail: [],
+    error_message: '',
+  };
+  renderRuntimeBanner(installStatus, rtR);
+  if (installStatus.state === 'installing') {
+    ensureInstallPolling();
+  } else {
+    stopInstallPolling();
+  }
+
   renderDatasets();
   renderPlans();
   renderRuns();
 }
 
-function renderRuntimeDrawer(rt) {
-  const box = $('rt-details');
-  box.innerHTML = '';
-  const n = document.createElement('div');
-  n.className = 'notice';
-  n.textContent = rt.ready ? 'Isolated ai-toolkit runtime is ready.' : 'Optional GPU runtime not installed yet. Nothing downloads automatically.';
-  box.appendChild(n);
-  if ((rt.missing || []).length) {
-    const ul = document.createElement('ul');
-    for (const m of rt.missing) {
-      const li = document.createElement('li');
-      li.textContent = `Missing: ${m}`;
-      ul.appendChild(li);
-    }
-    box.appendChild(ul);
+function renderRuntimeBanner(st, rtStatus = null) {
+  lastInstallStatus = st;
+  const state = st.state || 'not_installed';
+  const phase = st.phase || 'idle';
+  const pct = Number.isFinite(st.progress_pct) ? Math.max(0, Math.min(100, st.progress_pct)) : 0;
+
+  const headerPill = $('rt-pill');
+  const statePill = $('rt-state-pill');
+  const meta = $('rt-meta');
+  const btnInstall = $('btn-install-rt');
+  const btnRemove = $('btn-remove-rt');
+  const progWrap = $('rt-progress-wrap');
+  const progBar = $('rt-progress-bar');
+  const errEl = $('rt-error');
+  const logEl = $('rt-log');
+
+  if (state === 'ready') {
+    headerPill.textContent = 'ai-toolkit: Ready';
+    headerPill.dataset.tone = 'ok';
+    statePill.textContent = 'Ready';
+    statePill.dataset.tone = 'ok';
+    const shortCommit = st.installed_commit ? st.installed_commit.slice(0, 10) : '';
+    meta.textContent = shortCommit
+      ? `Installed at ${st.installed_path || 'data/runtime/ai-toolkit'} (${shortCommit})`
+      : `Installed at ${st.installed_path || 'data/runtime/ai-toolkit'}`;
+    btnInstall.textContent = 'Reinstall ai-toolkit';
+    btnInstall.disabled = false;
+    btnRemove.disabled = false;
+    progWrap.hidden = true;
+    errEl.hidden = true;
+  } else if (state === 'installing') {
+    headerPill.textContent = `ai-toolkit: Installing (${pct}%)`;
+    headerPill.dataset.tone = 'warn';
+    statePill.textContent = `Installing · ${phase} (${pct}%)`;
+    statePill.dataset.tone = 'warn';
+    const pidTag = st.pid ? `PID ${st.pid}${st.pid_alive ? ' (running)' : ''}` : 'starting';
+    meta.textContent = `Background installer active · ${pidTag}`;
+    btnInstall.textContent = 'Installing…';
+    btnInstall.disabled = true;
+    btnRemove.disabled = true;
+    progWrap.hidden = false;
+    progBar.style.width = `${Math.max(4, pct)}%`;
+    errEl.hidden = true;
+  } else if (state === 'failed') {
+    headerPill.textContent = 'ai-toolkit: Failed';
+    headerPill.dataset.tone = 'danger';
+    statePill.textContent = `Failed (${phase})`;
+    statePill.dataset.tone = 'danger';
+    meta.textContent = 'Inspect logs below, then retry Install ai-toolkit or Remove.';
+    btnInstall.textContent = 'Retry Install';
+    btnInstall.disabled = false;
+    btnRemove.disabled = false;
+    progWrap.hidden = true;
+    errEl.textContent = st.error_message || 'Installation failed. Check logs for details.';
+    errEl.hidden = false;
+  } else {
+    const missCount = rtStatus?.missing?.length ?? 2;
+    headerPill.textContent = `ai-toolkit: Not installed (${missCount} missing)`;
+    headerPill.dataset.tone = '';
+    statePill.textContent = 'Not Installed';
+    statePill.dataset.tone = '';
+    meta.textContent = 'Accept MIT license and click Install ai-toolkit to set up data/runtime/.';
+    btnInstall.textContent = 'Install ai-toolkit';
+    btnInstall.disabled = false;
+    btnRemove.disabled = true;
+    progWrap.hidden = true;
+    errEl.hidden = true;
   }
-  const ol = document.createElement('ol');
-  for (const s of rt.steps || []) {
-    const li = document.createElement('li');
-    li.textContent = s;
-    ol.appendChild(li);
+
+  const lines = Array.isArray(st.log_tail) ? st.log_tail : [];
+  const shouldShowLogs = logsPinnedOpen || state === 'installing' || state === 'failed';
+  if (shouldShowLogs && (lines.length > 0 || state === 'installing')) {
+    logEl.hidden = false;
+    logEl.textContent = lines.length ? lines.join('\n') : 'Waiting for installer output…';
+    logEl.scrollTop = logEl.scrollHeight;
+  } else if (!logsPinnedOpen) {
+    logEl.hidden = true;
+  } else {
+    logEl.hidden = false;
+    logEl.textContent = lines.length ? lines.join('\n') : 'No installer logs yet.';
   }
-  box.appendChild(ol);
 }
 
 function renderDatasets() {
@@ -162,7 +278,7 @@ function renderRuns() {
   if (!runs.length) {
     const p = document.createElement('div');
     p.style.color = 'var(--muted)';
-    p.textContent = 'No LoRA runs yet. Run preflight then launch train_lora as a GPU job.';
+    p.textContent = 'No LoRA runs yet. Install ai-toolkit, run preflight, then launch train_lora as a GPU job.';
     box.appendChild(p);
     return;
   }
@@ -175,8 +291,46 @@ function renderRuns() {
 }
 
 $('btn-refresh').addEventListener('click', () => refresh().catch((e) => banner(e.message, true)));
-$('btn-runtime').addEventListener('click', () => { $('drawer-rt').hidden = false; });
-$('close-rt').addEventListener('click', () => { $('drawer-rt').hidden = true; });
+$('btn-toggle-logs').addEventListener('click', () => {
+  logsPinnedOpen = !logsPinnedOpen;
+  if (lastInstallStatus) renderRuntimeBanner(lastInstallStatus);
+});
+
+$('btn-install-rt').addEventListener('click', async () => {
+  const accepted = $('rt-accept-license').checked;
+  if (!accepted) {
+    banner('Check the MIT License confirmation box for ostris/ai-toolkit before installing.', true);
+    $('rt-accept-license').focus();
+    return;
+  }
+  try {
+    banner('');
+    logsPinnedOpen = true;
+    const reuseTorch = $('rt-reuse-torch').checked;
+    const res = await api('runtime_install', {
+      accept_license: true,
+      reuse_system_torch: reuseTorch,
+    });
+    banner(`Started ostris/ai-toolkit installation (PID ${res.pid || 'pending'}).`);
+    await pollInstallStatus();
+    ensureInstallPolling();
+  } catch (e) {
+    banner(e.message, true);
+  }
+});
+
+$('btn-remove-rt').addEventListener('click', async () => {
+  try {
+    const res = await api('runtime_remove');
+    stopInstallPolling();
+    logsPinnedOpen = false;
+    banner(res.message || 'Removed isolated ai-toolkit runtime.');
+    await refresh();
+  } catch (e) {
+    banner(e.message, true);
+  }
+});
+
 $('btn-new-ds').addEventListener('click', () => {
   selectedDs = null;
   $('ds-name').value = '';
@@ -247,6 +401,7 @@ $('btn-preflight').addEventListener('click', async () => {
   if (!selectedPlan) return banner('Select a saved plan first.', true);
   try {
     const r = await api('preflight', { plan_id: selectedPlan.id });
+    if (r.install_status) renderRuntimeBanner(r.install_status);
     const box = $('preflight-box');
     box.innerHTML = '';
     for (const iss of r.issues || []) {
@@ -260,6 +415,8 @@ $('btn-preflight').addEventListener('click', async () => {
     banner(e.message, true);
   }
 });
+
+window.addEventListener('beforeunload', () => stopInstallPolling());
 
 host = connect(APP_ID, {
   onInit: () => refresh().catch((e) => banner(e.message, true)),

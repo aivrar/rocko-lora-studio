@@ -11,8 +11,20 @@
     .stack { display: flex; flex-direction: column; gap: 10px; }
     .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+    .pill[data-tone="ok"] { border-color: #22c55e; color: #4ade80; }
+    .pill[data-tone="warn"] { border-color: var(--accent); color: var(--accent); }
+    .pill[data-tone="danger"] { border-color: var(--danger); color: var(--danger); }
     .list-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; }
     .list-item.selected { border-color: var(--accent); }
+    .rt-banner { margin: var(--pad) var(--pad) 0 var(--pad); display: flex; flex-direction: column; gap: 8px; flex: 0 0 auto; }
+    .rt-meta { font-size: 12px; color: var(--muted); }
+    .rt-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer; }
+    .rt-check a { color: var(--accent); }
+    .btn-danger { border-color: var(--danger); color: var(--danger); }
+    .rt-progress { width: 100%; height: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+    .rt-progress-bar { height: 100%; width: 0%; background: var(--accent); transition: width 0.25s ease; }
+    .rt-log { margin: 0; padding: 8px 10px; max-height: 150px; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text); white-space: pre-wrap; word-break: break-word; }
+    .rt-log[hidden], .rt-progress[hidden] { display: none; }
   </style>
 </head>
 <body>
@@ -22,9 +34,38 @@
       <strong>Rocko LoRA Studio</strong>
       <span id="rt-pill" class="pill">Checking runtime…</span>
       <button id="btn-refresh" class="btn" type="button">Refresh</button>
-      <button id="btn-runtime" class="btn" type="button">Runtime Setup</button>
+      <button id="btn-toggle-logs" class="btn" type="button">Runtime Logs</button>
     </header>
     <div id="banner" class="notice" hidden></div>
+
+    <section id="rt-banner" class="panel rt-banner" aria-label="ai-toolkit Runtime Installer">
+      <div class="row" style="justify-content:space-between">
+        <div class="row">
+          <strong>ai-toolkit Runtime (1-Click Install)</strong>
+          <span id="rt-state-pill" class="pill">Checking…</span>
+          <span id="rt-meta" class="rt-meta">Isolated under data/runtime/ (never touches C: or shared Python)</span>
+        </div>
+        <div class="row">
+          <button id="btn-install-rt" class="btn btn-primary" type="button">Install ai-toolkit</button>
+          <button id="btn-remove-rt" class="btn btn-danger" type="button" disabled>Remove</button>
+        </div>
+      </div>
+      <div class="row">
+        <label class="rt-check">
+          <input id="rt-accept-license" type="checkbox">
+          <span>I accept the <strong>MIT License</strong> for <a href="https://github.com/ostris/ai-toolkit" target="_blank" rel="noopener noreferrer">ostris/ai-toolkit</a></span>
+        </label>
+        <label class="rt-check">
+          <input id="rt-reuse-torch" type="checkbox" checked>
+          <span>Reuse system CUDA PyTorch (<code>--system-site-packages</code>)</span>
+        </label>
+      </div>
+      <div id="rt-progress-wrap" class="rt-progress" hidden>
+        <div id="rt-progress-bar" class="rt-progress-bar"></div>
+      </div>
+      <div id="rt-error" class="notice" data-tone="danger" hidden></div>
+      <pre id="rt-log" class="rt-log" hidden></pre>
+    </section>
 
     <main class="grid">
       <section class="panel stack">
@@ -90,14 +131,6 @@
         <div id="run-list" class="stack"></div>
       </section>
     </main>
-
-    <aside id="drawer-rt" class="drawer" hidden>
-      <div class="row" style="justify-content:space-between">
-        <strong>ostris/ai-toolkit Isolated Runtime</strong>
-        <button id="close-rt" class="btn" type="button">Close</button>
-      </div>
-      <div id="rt-details" class="stack"></div>
-    </aside>
   </div>
   <script type="module" src="app.js"></script>
 </body>
