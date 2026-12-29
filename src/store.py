@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS lora_runs (
     status TEXT NOT NULL,
     relative_path TEXT NOT NULL DEFAULT '',
     sha256 TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    pid INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -51,11 +52,15 @@ class Fail(RuntimeError):
 
 
 def connect(db_path: str, read_only: bool = False) -> sqlite3.Connection:
-    con = sqlite3.connect(str(db_path), timeout=5.0)
+    con = sqlite3.connect(str(db_path), timeout=30.0)
     con.row_factory = sqlite3.Row
+    con.execute("PRAGMA busy_timeout=30000")
     if not read_only:
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA_SQL)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(lora_runs)").fetchall()}
+        if "pid" not in cols:
+            con.execute("ALTER TABLE lora_runs ADD COLUMN pid INTEGER NOT NULL DEFAULT 0")
     else:
         if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lora_datasets'").fetchone():
             con.executescript(SCHEMA_SQL)
@@ -101,15 +106,20 @@ def get_dataset(con: sqlite3.Connection, did: str) -> dict:
 
 
 def _touch_app_state(con: sqlite3.Connection) -> None:
-    """Bump host app_state revision/timestamp if present so the Canvas refreshes cleanly."""
+    """Bump host app_state state_revision/updated_at_ns if present so the Canvas refreshes cleanly."""
     try:
         has_table = con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_state'"
         ).fetchone()
         if has_table:
             cols = {r[1] for r in con.execute("PRAGMA table_info(app_state)").fetchall()}
-            now_s = int(time.time())
-            if "revision" in cols and "updated_at" in cols:
+            now_ns = time.time_ns()
+            now_s = int(now_ns // 1_000_000_000)
+            if "state_revision" in cols and "updated_at_ns" in cols:
+                con.execute("UPDATE app_state SET state_revision = state_revision + 1, updated_at_ns = ?", (now_ns,))
+            elif "state_revision" in cols:
+                con.execute("UPDATE app_state SET state_revision = state_revision + 1")
+            elif "revision" in cols and "updated_at" in cols:
                 con.execute("UPDATE app_state SET revision = revision + 1, updated_at = ?", (now_s,))
             elif "revision" in cols:
                 con.execute("UPDATE app_state SET revision = revision + 1")
@@ -215,12 +225,20 @@ def save_plan(con: sqlite3.Connection, a: dict) -> tuple[str, int]:
     return pid, rev
 
 
-def new_run(con: sqlite3.Connection, plan_id: str) -> str:
+def new_run(con: sqlite3.Connection, plan_id: str, *, pid: int = 0) -> str:
     rid = "run-" + uuid.uuid4().hex[:10]
-    con.execute(
-        "INSERT INTO lora_runs (id, plan_id, status, relative_path, sha256, created_at) VALUES (?,?,?,?,?,?)",
-        (rid, plan_id, "running", "", "", int(time.time())),
-    )
+    cols = {r[1] for r in con.execute("PRAGMA table_info(lora_runs)").fetchall()}
+    if "pid" in cols:
+        con.execute(
+            "INSERT INTO lora_runs (id, plan_id, status, relative_path, sha256, created_at, pid) VALUES (?,?,?,?,?,?,?)",
+            (rid, plan_id, "running", "", "", int(time.time()), int(pid)),
+        )
+    else:
+        con.execute(
+            "INSERT INTO lora_runs (id, plan_id, status, relative_path, sha256, created_at) VALUES (?,?,?,?,?,?)",
+            (rid, plan_id, "running", "", "", int(time.time())),
+        )
+    _touch_app_state(con)
     con.commit()
     return rid
 
@@ -230,11 +248,33 @@ def finish_run(con: sqlite3.Connection, rid: str, ok: bool, rel: str = "", sha: 
         "UPDATE lora_runs SET status=?, relative_path=?, sha256=? WHERE id=?",
         ("completed" if ok else "failed", rel, sha, rid),
     )
+    _touch_app_state(con)
     con.commit()
 
 
+def reconcile_stale_runs(con: sqlite3.Connection, is_pid_alive_fn, *, stale_after_s: int = 86400) -> list[str]:
+    """Mark orphaned 'running' runs with dead recorded PIDs (or >24h untracked rows) as 'failed'."""
+    cols = {r[1] for r in con.execute("PRAGMA table_info(lora_runs)").fetchall()}
+    has_pid = "pid" in cols
+    sel = "SELECT id, created_at, pid FROM lora_runs WHERE status = 'running'" if has_pid else "SELECT id, created_at, 0 AS pid FROM lora_runs WHERE status = 'running'"
+    rows = con.execute(sel).fetchall()
+    now = int(time.time())
+    reaped: list[str] = []
+    for r in rows:
+        pid = int(r["pid"] or 0)
+        created = int(r["created_at"] or 0)
+        if (pid > 0 and not is_pid_alive_fn(pid)) or (pid == 0 and created > 0 and (now - created) > stale_after_s):
+            reaped.append(str(r["id"]))
+    if reaped:
+        for rid in reaped:
+            con.execute("UPDATE lora_runs SET status = 'failed' WHERE id = ? AND status = 'running'", (rid,))
+        _touch_app_state(con)
+        con.commit()
+    return reaped
+
+
 def list_runs(con: sqlite3.Connection) -> list[dict]:
-    rows = con.execute("SELECT * FROM lora_runs ORDER BY created_at DESC LIMIT 80").fetchall()
+    rows = con.execute("SELECT id, plan_id, status, relative_path, sha256, created_at FROM lora_runs ORDER BY created_at DESC LIMIT 80").fetchall()
     return [dict(r) for r in rows]
 
 

@@ -415,6 +415,17 @@ $('btn-preflight').addEventListener('click', async () => {
     banner(e.message, true);
   }
 });
+$('btn-train-plan').addEventListener('click', async () => {
+  if (!selectedPlan) return banner('Select a saved plan first.', true);
+  try {
+    banner('Launching train_lora GPU job…');
+    const r = await api('train_lora', { plan_id: selectedPlan.id });
+    banner(`Training finished: ${r.relative_path || r.run_id || 'completed'}.`);
+    await refresh();
+  } catch (e) {
+    banner(e.message, true);
+  }
+});
 
 window.addEventListener('beforeunload', () => stopInstallPolling());
 

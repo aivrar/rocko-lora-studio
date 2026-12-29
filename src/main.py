@@ -67,11 +67,48 @@ def _validate_user_rel_path(value: str, *, label: str) -> None:
         raise Fail("runtime.unsafe_path", f"{label} must not contain '..' traversal")
 
 
+def _resolve_base_model(app_dir: Path, raw_base: str) -> tuple[str, str | None]:
+    """Validate and resolve relative base_model paths against app_dir (never C: or escaping symlinks)."""
+    raw = (raw_base or "").strip()
+    if not raw:
+        return "", "base_model is required"
+    if runner.is_c_drive_path(raw):
+        return "", "base_model on C: drive (/mnt/c or C:\\) is prohibited"
+    if runner.has_parent_traversal(raw):
+        return "", "base_model must not contain '..' traversal"
+    p = Path(raw)
+    if not p.is_absolute():
+        candidate = app_dir / p
+        cur = app_dir
+        for part in p.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return "", f"Symlinked base_model path rejected: {raw}"
+        resolved = candidate.resolve(strict=False)
+        if runner.is_c_drive_path(resolved):
+            return "", "base_model resolves to prohibited C: drive path"
+        app_res = app_dir.resolve(strict=False)
+        if resolved != app_res and app_res not in resolved.parents:
+            return "", "Relative base_model path escapes app directory"
+        return str(resolved), None
+    if p.is_symlink():
+        return "", f"Symlinked base_model path rejected: {raw}"
+    resolved = p.resolve(strict=False)
+    if runner.is_c_drive_path(resolved):
+        return "", "base_model resolves to prohibited C: drive path"
+    return str(resolved), None
+
+
 def _check_plan(app_dir: Path, plan: dict, dataset: dict) -> tuple[list[dict], Path | None, list[str], dict]:
     issues: list[dict] = []
     ds_dir = _safe_dataset_dir(app_dir, dataset["folder"])
     if ds_dir is None or not ds_dir.is_dir():
         issues.append({"level": "error", "message": f"Dataset folder data/datasets/{dataset['folder']} not found"})
+    resolved_model, model_err = _resolve_base_model(app_dir, str(plan.get("base_model") or ""))
+    if model_err:
+        issues.append({"level": "error", "message": model_err})
+    elif resolved_model and not Path(resolved_model).exists():
+        issues.append({"level": "warning", "message": f"Local base model not staged yet at {plan.get('base_model')}"})
     if not dataset["items"]:
         issues.append({"level": "error", "message": "Dataset has no image/caption items"})
     stems: set[str] = set()
@@ -146,9 +183,13 @@ def plan_list(_a: dict, ctx: dict) -> dict:
 
 def plan_save(a: dict, ctx: dict) -> dict:
     _writable(ctx)
+    app = _app_dir(ctx)
     if a.get("arch") not in runner.SUPPORTED_ARCHS:
         raise Fail("lora.invalid", f"arch must be one of: {', '.join(runner.SUPPORTED_ARCHS)}")
     _validate_user_rel_path(str(a.get("base_model") or ""), label="base_model")
+    _, model_err = _resolve_base_model(app, str(a.get("base_model") or ""))
+    if model_err:
+        raise Fail("runtime.unsafe_path", model_err)
     with closing(store.connect(ctx["db_path"], False)) as c:
         pid, rev = store.save_plan(c, a)
     return {"ok": True, "plan_id": pid, "revision": rev}
@@ -182,10 +223,15 @@ def train_lora(a: dict, ctx: dict) -> dict:
         errs = [i["message"] for i in issues if i["level"] == "error"]
         if errs or ds_dir is None:
             raise Fail("lora.not_ready", errs[0] if errs else "Dataset folder invalid")
-        rid = store.new_run(c, plan["id"])
+        rid = store.new_run(c, plan["id"], pid=runner.os.getpid())
         prog = ctx.get("report_progress") or (lambda _p, _m: None)
+        resolved_model, model_err = _resolve_base_model(app, str(plan.get("base_model") or ""))
+        if model_err:
+            store.finish_run(c, rid, False)
+            raise Fail("runtime.unsafe_path", model_err)
+        resolved_plan = {**plan, "base_model": resolved_model}
         try:
-            out_file = runner.run_training(app, plan, ds, ds_dir, rid, ctx.get("gpu_device"), prog)
+            out_file = runner.run_training(app, resolved_plan, ds, ds_dir, rid, ctx.get("gpu_device"), prog)
             sha = store.sha256_file(out_file)
             rel = out_file.relative_to(app).as_posix()
             size = out_file.stat().st_size
@@ -198,7 +244,10 @@ def train_lora(a: dict, ctx: dict) -> dict:
 
 
 def run_list(_a: dict, ctx: dict) -> dict:
-    with closing(store.connect(ctx["db_path"], True)) as c:
+    ro = bool(ctx.get("read_only"))
+    with closing(store.connect(ctx["db_path"], ro)) as c:
+        if not ro:
+            store.reconcile_stale_runs(c, runner._is_pid_alive)
         return {"ok": True, "runs": store.list_runs(c)}
 
 
@@ -235,7 +284,8 @@ def runtime_install(a: dict, ctx: dict) -> dict:
     reuse_raw = a.get("reuse_system_torch", True)
     if not isinstance(reuse_raw, bool):
         raise Fail("lora.invalid", "reuse_system_torch must be a boolean")
-    with closing(store.connect(ctx["db_path"], True)) as c:
+    with closing(store.connect(ctx["db_path"], False)) as c:
+        store.reconcile_stale_runs(c, runner._is_pid_alive)
         active_runs = store.active_run_ids(c)
     info = runner.start_runtime_install(
         app,
@@ -260,7 +310,8 @@ def runtime_install_status(_a: dict, ctx: dict) -> dict:
 def runtime_remove(_a: dict, ctx: dict) -> dict:
     _writable(ctx)
     app = _app_dir(ctx)
-    with closing(store.connect(ctx["db_path"], True)) as c:
+    with closing(store.connect(ctx["db_path"], False)) as c:
+        store.reconcile_stale_runs(c, runner._is_pid_alive)
         active_runs = store.active_run_ids(c)
     res = runner.remove_runtime(app, active_runs=active_runs)
     return {"ok": True, **res}

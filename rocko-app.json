@@ -2,7 +2,7 @@
   "schema_version": 1,
   "app_id": "rocko-lora-studio",
   "name": "Rocko LoRA Studio",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Dataset preparation, captioning, 1-click ostris/ai-toolkit runtime installation, and FLUX.2 / Wan 2.2 / Qwen-Image / LTX-Video / HunyuanVideo / Z-Image / Flux / Wan 2.1 / SDXL LoRA training studio.",
   "tier": 2,
   "uses_rocko_components": [],
@@ -13,7 +13,7 @@
     "requirements": []
   },
   "resources": {
-    "gpu": false,
+    "gpu": true,
     "min_vram_mb": 16384,
     "max_timeout_seconds": 14400
   },

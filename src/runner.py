@@ -21,6 +21,10 @@ try:
     import fcntl
 except ImportError:  # Windows
     fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
 
 AI_TOOLKIT_REPO_URL = "https://github.com/ostris/ai-toolkit.git"
 AI_TOOLKIT_HOMEPAGE = "https://github.com/ostris/ai-toolkit"
@@ -304,15 +308,32 @@ def _state_lock(rt: Path):
     rt.mkdir(parents=True, exist_ok=True)
     lock_path = rt / INSTALL_LOCK_FILE
     _reject_symlink(lock_path, label=INSTALL_LOCK_FILE)
-    if fcntl is None:
-        yield
+    if fcntl is not None:
+        with lock_path.open("a+", encoding="utf-8") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
         return
-    with lock_path.open("a+", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    if msvcrt is not None:
+        with lock_path.open("a+b") as fh:
+            fh.seek(0)
+            if fh.tell() == 0:
+                fh.write(b"0")
+                fh.flush()
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+        return
+    yield
 
 
 def _write_install_state(rt: Path, updates: dict) -> dict:
@@ -387,9 +408,13 @@ def _terminate_group(proc: subprocess.Popen[str]) -> None:
         pass
 
 
-def filter_requirements_text(req_text: str, *, skip_torch: bool) -> tuple[str, list[str], bool]:
+def filter_requirements_text(
+    req_text: str, *, skip_torch: bool, repo_dir: Path | None = None
+) -> tuple[str, list[str], bool]:
     """Filter requirements.txt lines, optionally skipping torch/torchvision/torchaudio pins.
 
+    Rewrites relative ``-r`` / ``--requirement`` paths against ``repo_dir`` so filtered files
+    under ``data/runtime/.tmp/`` resolve nested includes cleanly.
     Returns (filtered_text, skipped_package_names, has_remaining_requirements).
     """
     out_lines: list[str] = []
@@ -402,7 +427,13 @@ def filter_requirements_text(req_text: str, *, skip_torch: bool) -> tuple[str, l
             out_lines.append(raw_line)
             continue
         if code_part.startswith("-"):
-            out_lines.append(raw_line)
+            rewritten = raw_line
+            if repo_dir is not None and code_part.startswith(("-r ", "--requirement ")):
+                flag, rel = code_part.split(None, 1)
+                rel_clean = rel.strip()
+                if rel_clean and not Path(rel_clean).is_absolute():
+                    rewritten = f"{flag} {(repo_dir / rel_clean).resolve(strict=False)}"
+            out_lines.append(rewritten)
             if code_part.startswith(("-r ", "--requirement", "-e ", "--editable")):
                 has_remaining = True
             continue
@@ -423,12 +454,21 @@ def _build_installer_env(rt: Path) -> dict[str, str]:
     tmp_sub = tmp_root / "tmp"
     pip_cache = tmp_root / "pip"
     home_sub = tmp_root / "home"
-    for d in (tmp_root, tmp_sub, pip_cache, home_sub):
+    xdg_cache = tmp_root / "xdg_cache"
+    local_app = tmp_root / "localappdata"
+    triton_cache = tmp_root / "triton"
+    for d in (tmp_root, tmp_sub, pip_cache, home_sub, xdg_cache, local_app, triton_cache):
         d.mkdir(parents=True, exist_ok=True)
     env: dict[str, str] = {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": str(home_sub),
         "USERPROFILE": str(home_sub),
+        "LOCALAPPDATA": str(local_app),
+        "APPDATA": str(local_app),
+        "XDG_CACHE_HOME": str(xdg_cache),
+        "TRITON_CACHE_DIR": str(triton_cache),
+        "HF_HOME": str(xdg_cache / "hf"),
+        "TORCH_HOME": str(xdg_cache / "torch"),
         "TMPDIR": str(tmp_sub),
         "TEMP": str(tmp_sub),
         "TMP": str(tmp_sub),
@@ -806,7 +846,7 @@ def execute_runtime_install(
             raise RuntimeError("Cloned ai-toolkit repository is missing requirements.txt")
         raw_reqs = req_path.read_text(encoding="utf-8", errors="replace")
         filtered_reqs, skipped_packages, has_remaining = filter_requirements_text(
-            raw_reqs, skip_torch=reused_cuda_torch
+            raw_reqs, skip_torch=reused_cuda_torch, repo_dir=repo_dir
         )
         filtered_path = rt / INSTALL_TMP_DIR / "requirements.filtered.txt"
         filtered_path.write_text(filtered_reqs, encoding="utf-8")
@@ -1141,15 +1181,25 @@ def run_training(
         staged_dir = _stage_dataset_copy(dataset, dataset_dir, work_dir / "dataset_staged")
 
         cfg_path = work_dir / "config.json"
+        raw_base = str(plan.get("base_model") or "").strip()
+        if raw_base and not Path(raw_base).is_absolute():
+            resolved_base = str((app_dir / raw_base).resolve(strict=False))
+            plan = {**plan, "base_model": resolved_base}
         cfg = build_config(plan, dataset, staged_dir, work_dir)
         cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
         cache_str = str(cache_dir)
         tmp_str = str(cache_dir / "tmp")
+        (cache_dir / "triton").mkdir(parents=True, exist_ok=True)
+        (cache_dir / "xdg").mkdir(parents=True, exist_ok=True)
         env = {
             "PATH": os.environ.get("PATH", ""),
             "HOME": cache_str,
             "USERPROFILE": cache_str,
+            "LOCALAPPDATA": cache_str,
+            "APPDATA": cache_str,
+            "XDG_CACHE_HOME": str(cache_dir / "xdg"),
+            "TRITON_CACHE_DIR": str(cache_dir / "triton"),
             "TEMP": tmp_str,
             "TMP": tmp_str,
             "TMPDIR": tmp_str,

@@ -205,7 +205,12 @@ class TestRuntimeInstaller(unittest.TestCase):
         outside = self.tmp_path / "outside_dir"
         outside.mkdir()
         rt_link = self.tmp_path / "data" / "runtime"
-        os.symlink(outside, rt_link)
+        try:
+            os.symlink(outside, rt_link)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("symlinks unavailable on Windows without developer mode")
+            raise
         for tool, args in (
             ("runtime_install_status", {}),
             ("runtime_install", {"accept_license": True}),
@@ -580,7 +585,8 @@ class TestRuntimeInstaller(unittest.TestCase):
 
     def test_manifest_v020_schema_and_ui_installer_parity(self) -> None:
         manifest = json.loads((ROOT / "rocko-app.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.2.0")
+        self.assertEqual(manifest["version"], "0.2.1")
+        self.assertTrue(manifest["resources"]["gpu"])
         tool_names = {t["name"] for t in manifest["tools"]}
         self.assertTrue({"runtime_install", "runtime_install_status", "runtime_remove"}.issubset(tool_names))
         self.assertEqual(tool_names, set(main.TOOLS.keys()))
@@ -609,6 +615,20 @@ class TestRuntimeInstaller(unittest.TestCase):
         self.assertIn("runtime_install", js)
         self.assertIn("runtime_install_status", js)
         self.assertIn("runtime_remove", js)
+        self.assertIn("btn-train-plan", html)
+        self.assertIn("train_lora", js)
+
+    def test_dead_pid_run_reconciles_and_unblocks_runtime_remove(self) -> None:
+        plan_id = self._create_ready_plan()
+        rt = self.tmp_path / "data" / "runtime"
+        rt.mkdir(parents=True, exist_ok=True)
+        with closing(store.connect(self.ctx["db_path"], False)) as c:
+            rid = store.new_run(c, plan_id, pid=99999999)
+        res = main.invoke("runtime_remove", {}, self.ctx)
+        self.assertTrue(res["ok"], f"Dead PID run should reconcile cleanly: {res}")
+        self.assertTrue(res["removed"])
+        runs = main.invoke("run_list", {}, self.ctx)["runs"]
+        self.assertEqual(next(r["status"] for r in runs if r["id"] == rid), "failed")
 
 
 if __name__ == "__main__":
