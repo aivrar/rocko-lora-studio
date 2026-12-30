@@ -2,13 +2,79 @@
 from __future__ import annotations
 
 from contextlib import closing
+import functools
+import json
+import math
+import os
 from pathlib import Path
+import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import runner  # noqa: E402
 import store  # noqa: E402
 from store import Fail  # noqa: E402
+
+_DENIED_MODEL_SEGMENTS = frozenset({
+    "cli-sign-in.json",
+    "secrets",
+    "auth",
+    "tokens",
+    "guardian-state",
+    ".ssh",
+    ".git",
+})
+
+
+@functools.lru_cache(maxsize=1)
+def _input_schemas() -> dict[str, dict]:
+    manifest = json.loads((Path(__file__).resolve().parents[1] / "rocko-app.json").read_text(encoding="utf-8"))
+    return {t["name"]: t["input_schema"] for t in manifest["tools"]}
+
+
+def _check_schema(value: object, schema: dict, where: str = "arguments") -> None:
+    kind = schema["type"]
+    types = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
+    if not isinstance(value, types[kind]) or (isinstance(value, bool) and kind != "boolean"):
+        raise Fail("lora.invalid", f"{where} must be of type {kind}", status=400)
+    if isinstance(value, float) and not math.isfinite(value):
+        raise Fail("lora.invalid", f"{where} must be a finite number", status=400)
+    if "enum" in schema and value not in schema["enum"]:
+        raise Fail("lora.invalid", f"{where} must be one of {schema['enum']}", status=400)
+    if kind == "string":
+        if "\x00" in value:
+            raise Fail("lora.invalid", f"{where} must not contain NUL bytes", status=400)
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            raise Fail("lora.invalid", f"{where} exceeds maxLength {schema['maxLength']}", status=400)
+        if "minLength" in schema and len(value) < schema["minLength"]:
+            raise Fail("lora.invalid", f"{where} is shorter than minLength {schema['minLength']}", status=400)
+    if kind == "array" and "maxItems" in schema and len(value) > schema["maxItems"]:
+        raise Fail("lora.invalid", f"{where} exceeds maxItems {schema['maxItems']}", status=400)
+    if kind in ("integer", "number"):
+        if "minimum" in schema and value < schema["minimum"]:
+            raise Fail("lora.invalid", f"{where} must be >= {schema['minimum']}", status=400)
+        if "maximum" in schema and value > schema["maximum"]:
+            raise Fail("lora.invalid", f"{where} must be <= {schema['maximum']}", status=400)
+    if kind == "object":
+        props = schema.get("properties", {})
+        for req_key in schema.get("required", []):
+            if req_key not in value:
+                raise Fail("lora.invalid", f"{where}.{req_key} is required", status=400)
+        allow_extra = schema.get("additionalProperties", True)
+        for key, item in value.items():
+            if key not in props:
+                if allow_extra is False:
+                    raise Fail("lora.invalid", f"Unknown field {where}.{key}", status=400)
+                continue
+            _check_schema(item, props[key], f"{where}.{key}")
+    elif kind == "array" and "items" in schema:
+        for idx, item in enumerate(value):
+            _check_schema(item, schema["items"], f"{where}[{idx}]")
+
+
+def _reject_control_chars(value: str, label: str) -> None:
+    if any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value):
+        raise Fail("lora.invalid", f"{label} must not contain control characters", status=400)
 
 
 def _app_dir(ctx: dict) -> Path:
@@ -66,39 +132,187 @@ def _validate_user_rel_path(value: str, *, label: str) -> None:
         raise Fail("runtime.unsafe_path", f"{label} must not contain '..' traversal")
 
 
-def _resolve_base_model(app_dir: Path, raw_base: str) -> tuple[str, str | None]:
-    """Validate and resolve relative base_model paths against app_dir (never C: or escaping symlinks)."""
+def _path_segments(path: str | Path) -> list[str]:
+    s = str(path).replace("\\", "/")
+    s = re.sub(r"^[A-Za-z]:/?", "", s)
+    return [seg for seg in s.split("/") if seg]
+
+
+def _norm_cmp(path: str | Path) -> str:
+    s = str(path).replace("\\", "/")
+    if len(s) > 1 and not re.match(r"^[A-Za-z]:/$", s):
+        s = s.rstrip("/")
+    return s.lower() if os.name == "nt" else s
+
+
+def _within(path: str | Path, base: str | Path) -> bool:
+    p = _norm_cmp(path)
+    b = _norm_cmp(base)
+    if p == b:
+        return True
+    prefix = b if b.endswith("/") else b + "/"
+    return p.startswith(prefix)
+
+
+def _is_bare_or_broad_dir(p: Path) -> bool:
+    norm = _norm_cmp(p)
+    if norm in ("", "/", "/var/lib/agent-rocko"):
+        return True
+    if re.match(r"^[a-z]:/?$", norm, re.IGNORECASE) or re.match(r"^/mnt/[a-z]/?$", norm, re.IGNORECASE):
+        return True
+    segs = [s.lower() for s in _path_segments(p)]
+    if segs and segs[-1] in ("agentrocko", "agentrocko_apps"):
+        return True
+    return False
+
+
+def _has_denied_model_segment(path: str | Path, base: str | Path | None = None) -> bool:
+    segs = _path_segments(path)
+    for seg in segs:
+        low = seg.lower()
+        if low in _DENIED_MODEL_SEGMENTS or low.startswith(".env") or low == "agentrocko_apps":
+            return True
+    if base is not None and _within(path, base):
+        rel_segs = [s.lower() for s in segs[len(_path_segments(base)):]]
+        if "agentrocko" in rel_segs or "agentrocko_apps" in rel_segs:
+            return True
+    elif any(s.lower() == "agentrocko" for s in segs):
+        return True
+    return False
+
+
+def _has_symlink_in_chain(target: Path, stop_at: Path | None = None) -> bool:
+    cur = target
+    stop_key = _norm_cmp(stop_at) if stop_at is not None else ""
+    visited: set[str] = set()
+    while True:
+        key = _norm_cmp(cur)
+        if key in visited:
+            break
+        visited.add(key)
+        try:
+            if cur.is_symlink():
+                return True
+        except OSError:
+            return True
+        if stop_key and key == stop_key:
+            break
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return False
+
+
+def _allowed_model_dirs(app_dir: Path, ctx: dict | None = None) -> list[Path]:
+    candidates: list[Path] = [app_dir / "data" / "models"]
+    raw_extras: list[str] = []
+    if isinstance(ctx, dict):
+        ctx_models = ctx.get("models_dir")
+        if isinstance(ctx_models, str) and ctx_models.strip():
+            raw_extras.append(ctx_models.strip())
+    for env_key in ("ROCKO_LORA_MODELS_DIR", "AR_MODEL_ROOT"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            raw_extras.append(val)
+
+    for raw in raw_extras:
+        if any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in raw):
+            continue
+        if runner.has_parent_traversal(raw) or runner.is_c_drive_path(raw):
+            continue
+        slash = raw.replace("\\", "/")
+        if slash.startswith("//"):
+            continue
+        p = Path(os.path.normpath(slash))
+        if not p.is_absolute() or _is_bare_or_broad_dir(p):
+            continue
+        if _has_symlink_in_chain(p, p):
+            continue
+        resolved = p.resolve(strict=False)
+        if runner.is_c_drive_path(resolved) or _is_bare_or_broad_dir(resolved):
+            continue
+        segs = [s.lower() for s in _path_segments(resolved)]
+        if any(s in _DENIED_MODEL_SEGMENTS or s.startswith(".env") or s == "agentrocko_apps" for s in segs):
+            continue
+        candidates.append(p)
+
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for c in candidates:
+        k = _norm_cmp(c)
+        if k not in seen:
+            seen.add(k)
+            unique.append(c)
+    return unique
+
+
+def _resolve_base_model(app_dir: Path, raw_base: str, ctx: dict | None = None) -> tuple[str, str | None]:
+    """Validate and confine base_model paths to allowed model dirs while walking all parent segments for symlinks."""
     raw = (raw_base or "").strip()
     if not raw:
         return "", "base_model is required"
+    if any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in raw):
+        return "", "base_model must not contain control characters"
+    slash = raw.replace("\\", "/")
+    if slash.startswith("//") or re.match(r"^/cygdrive/[A-Za-z](/|$)", slash, re.IGNORECASE):
+        return "", f"Unsafe base_model path rejected: {raw}"
     if runner.is_c_drive_path(raw):
         return "", "base_model on C: drive (/mnt/c or C:\\) is prohibited"
     if runner.has_parent_traversal(raw):
         return "", "base_model must not contain '..' traversal"
+    if re.match(r"^[A-Za-z]:(?![/\\])", raw):
+        return "", "Drive-relative base_model paths are prohibited"
+
+    allowed_dirs = _allowed_model_dirs(app_dir, ctx)
+    app_models = app_dir / "data" / "models"
     p = Path(raw)
+
     if not p.is_absolute():
         candidate = app_dir / p
-        cur = app_dir
-        for part in p.parts:
-            cur = cur / part
-            if cur.is_symlink():
-                return "", f"Symlinked base_model path rejected: {raw}"
+        if _has_symlink_in_chain(candidate, app_dir):
+            return "", f"Symlinked base_model path rejected: {raw}"
+        norm = Path(os.path.normpath(str(candidate)))
+        if not _within(norm, app_models):
+            return "", "Relative base_model path must reside under data/models/"
+        if _has_denied_model_segment(norm, app_models):
+            return "", f"Protected path segment rejected in base_model: {raw}"
         resolved = candidate.resolve(strict=False)
         if runner.is_c_drive_path(resolved):
             return "", "base_model resolves to prohibited C: drive path"
-        app_res = app_dir.resolve(strict=False)
-        if resolved != app_res and app_res not in resolved.parents:
-            return "", "Relative base_model path escapes app directory"
+        models_res = app_models.resolve(strict=False)
+        if not _within(resolved, models_res):
+            return "", "Relative base_model path escapes data/models/"
+        if _has_denied_model_segment(resolved, models_res):
+            return "", f"Protected path segment rejected in base_model: {raw}"
         return str(resolved), None
-    if p.is_symlink():
+
+    norm_abs = Path(os.path.normpath(slash))
+    matched_base = None
+    for base in allowed_dirs:
+        if _within(norm_abs, base):
+            matched_base = base
+            break
+    if matched_base is None:
+        return "", f"Absolute base_model path must reside under an allowed models directory: {raw}"
+    if _has_denied_model_segment(norm_abs, matched_base):
+        return "", f"Protected path segment rejected in base_model: {raw}"
+    # Walk every segment from leaf up through the matched base (and above it up to filesystem root)
+    # checking parent symlinks; stop above matched_base if matched_base itself is resolved.
+    if _has_symlink_in_chain(norm_abs, matched_base):
         return "", f"Symlinked base_model path rejected: {raw}"
-    resolved = p.resolve(strict=False)
+    # Also check ancestors of norm_abs between matched_base and filesystem root only when no system link
+    resolved = norm_abs.resolve(strict=False)
+    base_res = matched_base.resolve(strict=False)
     if runner.is_c_drive_path(resolved):
         return "", "base_model resolves to prohibited C: drive path"
+    if not _within(resolved, base_res):
+        return "", f"Absolute base_model path escapes allowed models directory: {raw}"
+    if _has_denied_model_segment(resolved, base_res):
+        return "", f"Protected path segment rejected in base_model: {raw}"
     return str(resolved), None
 
 
-def _check_plan(app_dir: Path, plan: dict, dataset: dict, available_vram_mb=None) -> tuple[list[dict], Path | None, list[str], dict]:
+def _check_plan(app_dir: Path, plan: dict, dataset: dict, available_vram_mb=None, ctx: dict | None = None) -> tuple[list[dict], Path | None, list[str], dict]:
     issues: list[dict] = []
     try:
         estimate = runner.estimate_vram_mb(plan["arch"], plan["resolution"], plan["rank"])
@@ -118,7 +332,7 @@ def _check_plan(app_dir: Path, plan: dict, dataset: dict, available_vram_mb=None
     ds_dir = _safe_dataset_dir(app_dir, dataset["folder"])
     if ds_dir is None or not ds_dir.is_dir():
         issues.append({"level": "error", "message": f"Dataset folder data/datasets/{dataset['folder']} not found"})
-    resolved_model, model_err = _resolve_base_model(app_dir, str(plan.get("base_model") or ""))
+    resolved_model, model_err = _resolve_base_model(app_dir, str(plan.get("base_model") or ""), ctx)
     if model_err:
         issues.append({"level": "error", "message": model_err})
     elif resolved_model and not Path(resolved_model).exists():
@@ -163,19 +377,25 @@ def _check_plan(app_dir: Path, plan: dict, dataset: dict, available_vram_mb=None
 
 
 def dataset_list(_a: dict, ctx: dict) -> dict:
+    _app_dir(ctx)
     with closing(store.connect(ctx["db_path"], True)) as c:
         return {"ok": True, "datasets": store.list_datasets(c)}
 
 
 def dataset_get(a: dict, ctx: dict) -> dict:
+    app = _app_dir(ctx)
     with closing(store.connect(ctx["db_path"], True)) as c:
         dataset = store.get_dataset(c, str(a.get("dataset_id") or ""))
-        return {"ok": True, "dataset": _validated_dataset(_app_dir(ctx), dataset)}
+        return {"ok": True, "dataset": _validated_dataset(app, dataset)}
 
 
 def dataset_save(a: dict, ctx: dict) -> dict:
     _writable(ctx)
-    if not str(a.get("name") or "").strip():
+    name = str(a.get("name") or "")
+    trigger = str(a.get("trigger_word") or "")
+    _reject_control_chars(name, "name")
+    _reject_control_chars(trigger, "trigger_word")
+    if not name.strip():
         raise Fail("lora.invalid", "Dataset name is required")
     _validate_user_rel_path(str(a.get("folder") or ""), label="Dataset folder")
     a = _validated_dataset(_app_dir(ctx), a)
@@ -185,6 +405,7 @@ def dataset_save(a: dict, ctx: dict) -> dict:
 
 
 def plan_list(_a: dict, ctx: dict) -> dict:
+    _app_dir(ctx)
     with closing(store.connect(ctx["db_path"], True)) as c:
         return {"ok": True, "plans": store.list_plans(c)}
 
@@ -192,10 +413,14 @@ def plan_list(_a: dict, ctx: dict) -> dict:
 def plan_save(a: dict, ctx: dict) -> dict:
     _writable(ctx)
     app = _app_dir(ctx)
+    name = str(a.get("name") or "")
+    _reject_control_chars(name, "name")
+    if not name.strip():
+        raise Fail("lora.invalid", "Plan name is required")
     if a.get("arch") not in runner.SUPPORTED_ARCHS:
         raise Fail("lora.invalid", f"arch must be one of: {', '.join(runner.SUPPORTED_ARCHS)}")
     _validate_user_rel_path(str(a.get("base_model") or ""), label="base_model")
-    _, model_err = _resolve_base_model(app, str(a.get("base_model") or ""))
+    _, model_err = _resolve_base_model(app, str(a.get("base_model") or ""), ctx)
     if model_err:
         raise Fail("runtime.unsafe_path", model_err)
     with closing(store.connect(ctx["db_path"], False)) as c:
@@ -209,7 +434,7 @@ def preflight(a: dict, ctx: dict) -> dict:
     with closing(store.connect(ctx["db_path"], True)) as c:
         plan = store.get_plan(c, str(a.get("plan_id") or ""))
         ds = store.get_dataset(c, plan["dataset_id"])
-    issues, _, _, install_status = _check_plan(app, plan, ds, ctx.get("available_vram_mb"))
+    issues, _, _, install_status = _check_plan(app, plan, ds, ctx.get("available_vram_mb"), ctx)
     return {
         "ok": True,
         "ready": not any(i["level"] == "error" for i in issues),
@@ -226,7 +451,7 @@ def train_lora(a: dict, ctx: dict) -> dict:
     with closing(store.connect(ctx["db_path"], False)) as c:
         plan = store.get_plan(c, str(a.get("plan_id") or ""))
         ds = store.get_dataset(c, plan["dataset_id"])
-        issues, ds_dir, missing, _ = _check_plan(app, plan, ds, ctx.get("available_vram_mb"))
+        issues, ds_dir, missing, _ = _check_plan(app, plan, ds, ctx.get("available_vram_mb"), ctx)
         if missing:
             raise Fail("runtime.missing", "ai-toolkit runtime missing: " + ", ".join(missing))
         errs = [i["message"] for i in issues if i["level"] == "error"]
@@ -235,7 +460,7 @@ def train_lora(a: dict, ctx: dict) -> dict:
         ds = _validated_dataset(app, ds)
         rid = store.new_run(c, plan["id"], pid=runner.os.getpid())
         prog = ctx.get("report_progress") or (lambda _p, _m: None)
-        resolved_model, model_err = _resolve_base_model(app, str(plan.get("base_model") or ""))
+        resolved_model, model_err = _resolve_base_model(app, str(plan.get("base_model") or ""), ctx)
         if model_err:
             store.finish_run(c, rid, False)
             raise Fail("runtime.unsafe_path", model_err)
@@ -254,6 +479,7 @@ def train_lora(a: dict, ctx: dict) -> dict:
 
 
 def run_list(_a: dict, ctx: dict) -> dict:
+    _app_dir(ctx)
     ro = bool(ctx.get("read_only"))
     with closing(store.connect(ctx["db_path"], ro)) as c:
         if not ro:
@@ -351,7 +577,9 @@ def invoke(tool: str, arguments: dict, context: dict) -> dict:
         fn = TOOLS.get(tool)
         if fn is None:
             raise Fail("lora.unknown_tool", f"Unknown tool: {tool}")
-        return fn(arguments or {}, context)
+        payload = {} if arguments is None else arguments
+        _check_schema(payload, _input_schemas()[tool])
+        return fn(payload, context)
     except Fail as exc:
         return {"ok": False, "error": {"code": exc.code, "message": exc.message, **exc.extra}}
     except runner.RuntimeBusyError as exc:

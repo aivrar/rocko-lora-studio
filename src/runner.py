@@ -45,6 +45,7 @@ INSTALL_STATE_FILE = "install_state.json"
 INSTALL_RECEIPT_FILE = "install.json"
 INSTALL_LOG_FILE = "install.log"
 INSTALL_LOCK_FILE = ".install.lock"
+RUNTIME_LOCK_FILE = ".runtime.lock"
 TRAIN_ACTIVE_FILE = "train_active.json"
 INSTALL_TMP_DIR = ".tmp"
 DEFAULT_INSTALL_TIMEOUT_S = 3600.0
@@ -55,7 +56,10 @@ STEP_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
 CHECKPOINT_STEP_RE = re.compile(r"(\d+)(?=\.safetensors$)")
 _C_DRIVE_RE = re.compile(r"^(?:(?://[?.]/)?c:(?:/|$)|/mnt/c(?:/|$)|/cygdrive/c(?:/|$))", re.IGNORECASE)
 _REQ_NAME_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)")
+_REQ_INCLUDE_RE = re.compile(r"^(-r|--requirement)(?:\s+|=)(.+)$")
 _SKIP_TORCH_DISTS = frozenset({"torch", "torchvision", "torchaudio"})
+_LOCK_THREADS: dict[str, threading.Lock] = {}
+_LOCK_THREADS_GUARD = threading.Lock()
 
 SUPPORTED_ARCHS = (
     "flux2",
@@ -184,6 +188,7 @@ def validate_runtime_dir(app_dir: Path) -> Path:
     if rt_resolved != expected_rt:
         raise RuntimeSecurityError("data/runtime escapes app directory")
 
+    _reject_symlink(data_dir / RUNTIME_LOCK_FILE, label=f"data/{RUNTIME_LOCK_FILE}")
     for child_name in (
         "ai-toolkit",
         "venv",
@@ -196,9 +201,17 @@ def validate_runtime_dir(app_dir: Path) -> Path:
     ):
         child = rt_resolved / child_name
         _reject_symlink(child, label=f"data/runtime/{child_name}")
+    if rt_resolved.is_dir():
+        for marker in rt_resolved.glob("train_active.*.json"):
+            _reject_symlink(marker, label=f"data/runtime/{marker.name}")
     repo_run = rt_resolved / "ai-toolkit" / "run.py"
     _reject_symlink(repo_run, label="data/runtime/ai-toolkit/run.py")
     return rt_resolved
+
+
+def _train_active_marker(rt: Path, run_id: str) -> Path:
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(run_id or "run")).strip("._")[:80] or "run"
+    return rt / f"train_active.{safe_id}.json"
 
 
 def _venv_python_rel() -> str:
@@ -304,36 +317,56 @@ def _append_log(log_path: Path, message: str) -> None:
 
 
 @contextmanager
-def _state_lock(rt: Path):
-    rt.mkdir(parents=True, exist_ok=True)
-    lock_path = rt / INSTALL_LOCK_FILE
-    _reject_symlink(lock_path, label=INSTALL_LOCK_FILE)
-    if fcntl is not None:
-        with lock_path.open("a+", encoding="utf-8") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        return
-    if msvcrt is not None:
-        with lock_path.open("a+b") as fh:
-            fh.seek(0)
-            if fh.tell() == 0:
-                fh.write(b"0")
-                fh.flush()
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
-            try:
-                yield
-            finally:
-                fh.seek(0)
+def _file_lock(lock_path: Path, *, label: str):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    _reject_symlink(lock_path, label=label)
+    key = str(lock_path.resolve(strict=False))
+    if os.name == "nt":
+        key = key.lower()
+    with _LOCK_THREADS_GUARD:
+        tlock = _LOCK_THREADS.setdefault(key, threading.Lock())
+    with tlock:
+        if fcntl is not None:
+            with lock_path.open("a+", encoding="utf-8") as fh:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
                 try:
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                except OSError:
-                    pass
-        return
-    yield
+                    yield
+                finally:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            return
+        if msvcrt is not None:
+            with lock_path.open("a+b") as fh:
+                fh.seek(0)
+                if fh.tell() == 0:
+                    fh.write(b"0")
+                    fh.flush()
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    fh.seek(0)
+                    try:
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            return
+        yield
+
+
+@contextmanager
+def _runtime_lock(app_dir: Path):
+    """External lockfile at data/.runtime.lock (outside data/runtime/) guarding lifecycle operations."""
+    rt = validate_runtime_dir(app_dir)
+    lock_path = rt.parent / RUNTIME_LOCK_FILE
+    with _file_lock(lock_path, label=f"data/{RUNTIME_LOCK_FILE}"):
+        yield
+
+
+@contextmanager
+def _state_lock(rt: Path):
+    with _file_lock(rt / INSTALL_LOCK_FILE, label=INSTALL_LOCK_FILE):
+        yield
 
 
 def _write_install_state(rt: Path, updates: dict) -> dict:
@@ -372,14 +405,26 @@ def _terminate_group(proc: subprocess.Popen[str]) -> None:
         return
     if os.name == "nt":
         try:
-            proc.terminate()
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(int(proc.pid))],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=5)
+            return
+        except Exception:
+            pass
+        try:
+            proc.kill()
             proc.wait(timeout=5)
         except Exception:
-            try:
-                proc.kill()
-                proc.wait(timeout=5)
-            except Exception:
-                pass
+            pass
         return
     try:
         os.killpg(proc.pid, signal.SIGTERM)
@@ -428,14 +473,15 @@ def filter_requirements_text(
             continue
         if code_part.startswith("-"):
             rewritten = raw_line
-            if repo_dir is not None and code_part.startswith(("-r ", "--requirement ")):
-                flag, rel = code_part.split(None, 1)
-                rel_clean = rel.strip()
-                if rel_clean and not Path(rel_clean).is_absolute():
+            inc = _REQ_INCLUDE_RE.match(code_part)
+            if inc:
+                flag, rel_clean = inc.group(1), inc.group(2).strip()
+                if repo_dir is not None and rel_clean and not Path(rel_clean).is_absolute():
                     rewritten = f"{flag} {(repo_dir / rel_clean).resolve(strict=False)}"
-            out_lines.append(rewritten)
-            if code_part.startswith(("-r ", "--requirement", "-e ", "--editable")):
                 has_remaining = True
+            elif code_part.startswith(("-e ", "-e=", "--editable")):
+                has_remaining = True
+            out_lines.append(rewritten)
             continue
         m = _REQ_NAME_RE.match(code_part)
         if m:
@@ -571,10 +617,15 @@ def is_install_active(app_dir: Path) -> bool:
 
 def is_training_active(app_dir: Path) -> bool:
     rt = validate_runtime_dir(app_dir)
-    active = _read_json_dict(rt / TRAIN_ACTIVE_FILE)
-    if not active:
+    if not rt.is_dir():
         return False
-    return _is_pid_alive(active.get("pid"))
+    candidates: list[Path] = [rt / TRAIN_ACTIVE_FILE]
+    candidates.extend(sorted(rt.glob("train_active.*.json")))
+    for marker in candidates:
+        active = _read_json_dict(marker)
+        if active and _is_pid_alive(active.get("pid")):
+            return True
+    return False
 
 
 def get_install_status(app_dir: Path) -> dict:
@@ -699,19 +750,32 @@ def execute_runtime_install(
     run_cmd=None,
     capture_cmd=None,
 ) -> dict:
-    """Execute the 4-phase ostris/ai-toolkit installation synchronously (called by worker or tests)."""
+    """Execute the 4-phase ostris/ai-toolkit install inside a staging dir, atomically swapping only after verify."""
     rt = validate_runtime_dir(app_dir)
     rt.mkdir(parents=True, exist_ok=True)
     log_path = rt / INSTALL_LOG_FILE
     repo_dir = rt / "ai-toolkit"
     venv_dir = rt / "venv"
     venv_py = _venv_python_path(rt)
+    receipt_path = rt / INSTALL_RECEIPT_FILE
     env = _build_installer_env(rt)
-    effective_repo_url = str(repo_url or AI_TOOLKIT_REPO_URL)
+    effective_repo_url = str(repo_url or AI_TOOLKIT_REPO_URL).strip()
+    if not effective_repo_url or effective_repo_url.startswith("-"):
+        raise RuntimeSecurityError(f"Unsafe repository URL rejected: {effective_repo_url!r}")
     base_py = str(python_executable or sys.executable)
     deadline = time.monotonic() + max(10.0, float(timeout_seconds))
     started_at = int(time.time())
+    eff_install_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(install_id or uuid.uuid4().hex[:12]))[:32] or uuid.uuid4().hex[:12]
+    staging_dir = rt / f".staging_{eff_install_id}"
+    staging_repo = staging_dir / "ai-toolkit"
+    staging_venv = staging_dir / "venv"
+    staging_venv_py = staging_venv / _venv_python_rel()
+    backup_dir = rt / f".backup_{eff_install_id}"
     phase = "starting"
+
+    # Snapshot whether a valid working install already exists so transient failures preserve it.
+    prev_receipt = _read_json_dict(receipt_path)
+    had_working_install = bool(prev_receipt and (repo_dir / "run.py").is_file() and venv_py.is_file())
 
     def _remaining() -> float:
         rem = deadline - time.monotonic()
@@ -729,7 +793,7 @@ def execute_runtime_install(
     _write_install_state(
         rt,
         {
-            "install_id": install_id or uuid.uuid4().hex[:12],
+            "install_id": eff_install_id,
             "state": "installing",
             "phase": "starting",
             "progress_pct": 5,
@@ -746,69 +810,53 @@ def execute_runtime_install(
     )
     _append_log(
         log_path,
-        f"Starting ostris/ai-toolkit install (reuse_system_torch={bool(reuse_system_torch)}, pid={os.getpid()})",
+        f"Starting staged ostris/ai-toolkit install (id={eff_install_id}, reuse_system_torch={bool(reuse_system_torch)}, pid={os.getpid()})",
     )
 
     try:
-        # Remove any stale receipt from an earlier install before replacing files.
-        receipt_path = rt / INSTALL_RECEIPT_FILE
-        if receipt_path.exists():
-            _reject_symlink(receipt_path, label=INSTALL_RECEIPT_FILE)
-            receipt_path.unlink()
+        if staging_dir.exists() or staging_dir.is_symlink():
+            _rmtree_safe(staging_dir)
+        staging_dir.mkdir(parents=True, exist_ok=True)
 
-        # Phase 1: Clone ostris/ai-toolkit (depth 1) into data/runtime/ai-toolkit/
+        # Phase 1: Clone ostris/ai-toolkit (depth 1) into data/runtime/.staging_<id>/ai-toolkit/
         phase = "cloning"
         _write_install_state(rt, {"state": "installing", "phase": phase, "progress_pct": 15})
         git_bin = shutil.which("git", path=env.get("PATH"))
         if not git_bin:
             raise RuntimeError("git executable not found on PATH")
-        if repo_dir.exists() or repo_dir.is_symlink():
-            _append_log(log_path, "Removing previous data/runtime/ai-toolkit/ directory before fresh clone...")
-            _rmtree_safe(repo_dir)
-        _append_log(log_path, f"Cloning {effective_repo_url} (depth 1) into data/runtime/ai-toolkit/...")
+        _append_log(log_path, f"Cloning {effective_repo_url} (depth 1) into staging directory...")
         rc, tail = cmd_runner(
-            [git_bin, "clone", "--depth", "1", "--single-branch", effective_repo_url, str(repo_dir)],
-            rt,
+            [git_bin, "clone", "--depth", "1", "--single-branch", "--", effective_repo_url, str(staging_repo)],
+            staging_dir,
             env,
             _remaining(),
         )
         if rc != 0:
             raise RuntimeError(f"git clone failed (exit {rc}): {' | '.join(tail[-3:])[:240]}")
-        _reject_symlink(repo_dir, label="data/runtime/ai-toolkit")
+        _reject_symlink(staging_repo, label="staging ai-toolkit")
         commit = ""
-        rc_rev, out_rev, _ = cap_runner([git_bin, "-C", str(repo_dir), "rev-parse", "HEAD"], rt, env, min(30.0, _remaining()))
+        rc_rev, out_rev, _ = cap_runner([git_bin, "-C", str(staging_repo), "rev-parse", "HEAD"], staging_dir, env, min(30.0, _remaining()))
         if rc_rev == 0:
             commit = out_rev.strip().splitlines()[0].strip() if out_rev.strip() else ""
         _append_log(log_path, f"Clone complete (commit: {commit or 'unknown'}).")
 
-        # Phase 2: Create isolated venv at data/runtime/venv/
+        # Phase 2: Create isolated venv at data/runtime/.staging_<id>/venv/
         phase = "creating_venv"
         _write_install_state(
             rt,
             {"state": "installing", "phase": phase, "progress_pct": 35, "installed_commit": commit},
         )
-        if venv_dir.exists() or venv_dir.is_symlink():
-            _append_log(log_path, "Removing previous data/runtime/venv/ before recreating...")
-            _rmtree_safe(venv_dir)
         venv_cmd = [base_py, "-m", "venv"]
         if reuse_system_torch:
             venv_cmd.append("--system-site-packages")
-        venv_cmd.append(str(venv_dir))
-        _append_log(log_path, f"Creating virtual environment ({'with' if reuse_system_torch else 'without'} --system-site-packages)...")
-        rc, tail = cmd_runner(venv_cmd, rt, env, _remaining())
+        venv_cmd.extend(["--without-pip", str(staging_venv)])
+        _append_log(log_path, f"Creating staged virtual environment ({'with' if reuse_system_torch else 'without'} --system-site-packages)...")
+        rc, tail = cmd_runner(venv_cmd, staging_dir, env, _remaining())
         if rc != 0:
             raise RuntimeError(f"venv creation failed (exit {rc}): {' | '.join(tail[-3:])[:240]}")
-        _reject_symlink(venv_dir, label="data/runtime/venv")
-        if not venv_py.is_file():
-            raise RuntimeError(f"venv python not found at {venv_py}")
-
-        # Ensure pip exists in the new venv
-        rc_pip_chk, _, _ = cap_runner([str(venv_py), "-m", "pip", "--version"], rt, env, min(30.0, _remaining()))
-        if rc_pip_chk != 0:
-            _append_log(log_path, "Bootstrapping pip via ensurepip...")
-            rc_ep, tail_ep = cmd_runner([str(venv_py), "-m", "ensurepip", "--upgrade"], rt, env, min(180.0, _remaining()))
-            if rc_ep != 0:
-                raise RuntimeError(f"ensurepip failed (exit {rc_ep}): {' | '.join(tail_ep[-3:])[:240]}")
+        _reject_symlink(staging_venv, label="staging venv")
+        if not staging_venv_py.is_file():
+            raise RuntimeError(f"venv python not found at {staging_venv_py}")
 
         # Phase 3: Install requirements.txt with --no-cache-dir (skipping redundant torch pins if CUDA torch is available)
         phase = "installing_dependencies"
@@ -817,8 +865,8 @@ def execute_runtime_install(
         skipped_packages: list[str] = []
         if reuse_system_torch:
             rc_probe, out_probe, _ = cap_runner(
-                [str(venv_py), "-c", _TORCH_PROBE_CODE],
-                repo_dir,
+                [str(staging_venv_py), "-c", _TORCH_PROBE_CODE],
+                staging_repo,
                 env,
                 min(60.0, _remaining()),
             )
@@ -840,23 +888,30 @@ def execute_runtime_install(
                 else:
                     _append_log(log_path, "CUDA PyTorch not detected in system site-packages; installing full requirements.")
 
-        req_path = repo_dir / "requirements.txt"
+        req_path = staging_repo / "requirements.txt"
         _reject_symlink(req_path, label="requirements.txt")
         if not req_path.is_file():
             raise RuntimeError("Cloned ai-toolkit repository is missing requirements.txt")
         raw_reqs = req_path.read_text(encoding="utf-8", errors="replace")
         filtered_reqs, skipped_packages, has_remaining = filter_requirements_text(
-            raw_reqs, skip_torch=reused_cuda_torch, repo_dir=repo_dir
+            raw_reqs, skip_torch=reused_cuda_torch, repo_dir=staging_repo
         )
-        filtered_path = rt / INSTALL_TMP_DIR / "requirements.filtered.txt"
+        filtered_path = rt / INSTALL_TMP_DIR / f"requirements.{eff_install_id}.filtered.txt"
         filtered_path.write_text(filtered_reqs, encoding="utf-8")
         if has_remaining:
+            # Ensure pip is available in the staged venv only when packages need installation.
+            rc_pip_chk, _, _ = cap_runner([str(staging_venv_py), "-m", "pip", "--version"], staging_dir, env, min(30.0, _remaining()))
+            if rc_pip_chk != 0:
+                _append_log(log_path, "Bootstrapping pip via ensurepip...")
+                rc_ep, tail_ep = cmd_runner([str(staging_venv_py), "-m", "ensurepip", "--upgrade"], staging_dir, env, min(180.0, _remaining()))
+                if rc_ep != 0:
+                    raise RuntimeError(f"ensurepip failed (exit {rc_ep}): {' | '.join(tail_ep[-3:])[:240]}")
             _append_log(
                 log_path,
                 f"Installing ai-toolkit dependencies via pip --no-cache-dir (skipped: {', '.join(skipped_packages) or 'none'})...",
             )
             pip_cmd = [
-                str(venv_py),
+                str(staging_venv_py),
                 "-m",
                 "pip",
                 "install",
@@ -866,23 +921,23 @@ def execute_runtime_install(
                 "-r",
                 str(filtered_path),
             ]
-            rc, tail = cmd_runner(pip_cmd, repo_dir, env, _remaining())
+            rc, tail = cmd_runner(pip_cmd, staging_repo, env, _remaining())
             if rc != 0:
                 raise RuntimeError(f"pip install failed (exit {rc}): {' | '.join(tail[-3:])[:240]}")
         else:
             _append_log(log_path, "All requirements satisfied by reused CUDA PyTorch; skipping pip install.")
 
-        # Phase 4: Verify run.py exists + toolkit imports cleanly, write atomic install.json receipt
+        # Phase 4: Verify staged run.py + toolkit import, then atomically swap staged dirs into place
         phase = "verifying"
         _write_install_state(rt, {"state": "installing", "phase": phase, "progress_pct": 90})
-        run_py = repo_dir / "run.py"
-        _reject_symlink(run_py, label="data/runtime/ai-toolkit/run.py")
+        run_py = staging_repo / "run.py"
+        _reject_symlink(run_py, label="staging ai-toolkit/run.py")
         if not run_py.is_file():
-            raise RuntimeError("Verification failed: data/runtime/ai-toolkit/run.py not found")
-        _append_log(log_path, "Verifying run.py and importing toolkit inside isolated venv...")
+            raise RuntimeError("Verification failed: staged ai-toolkit/run.py not found")
+        _append_log(log_path, "Verifying staged run.py and importing toolkit inside isolated venv...")
         rc_ver, out_ver, err_ver = cap_runner(
-            [str(venv_py), "-c", _TOOLKIT_VERIFY_CODE],
-            repo_dir,
+            [str(staging_venv_py), "-c", _TOOLKIT_VERIFY_CODE],
+            staging_repo,
             env,
             min(90.0, _remaining()),
         )
@@ -891,53 +946,133 @@ def execute_runtime_install(
             snippet = detail[-1][:220] if detail else f"exit {rc_ver}"
             raise RuntimeError(f"Verification failed importing toolkit: {snippet}")
 
-        installed_at = int(time.time())
-        receipt = {
-            "schema_version": 1,
-            "runtime": "ostris/ai-toolkit",
-            "repository": AI_TOOLKIT_HOMEPAGE,
-            "repo_url": effective_repo_url,
-            "license": AI_TOOLKIT_LICENSE,
-            "license_accepted": True,
-            "commit": commit,
-            "repo_path": "data/runtime/ai-toolkit",
-            "venv_path": "data/runtime/venv",
-            "python_path": f"data/runtime/venv/{_venv_python_rel()}",
-            "reuse_system_torch": bool(reuse_system_torch),
-            "reused_cuda_torch": reused_cuda_torch,
-            "skipped_packages": skipped_packages,
-            "installed_at": installed_at,
-        }
-        _atomic_write_json(receipt_path, receipt)
-        _append_log(log_path, f"Verification succeeded. ostris/ai-toolkit ready (commit {commit or 'unknown'}).")
-        _write_install_state(
-            rt,
-            {
-                "state": "ready",
-                "phase": "complete",
-                "progress_pct": 100,
-                "pid": os.getpid(),
-                "finished_at": installed_at,
-                "installed_commit": commit,
-                "installed_path": "data/runtime/ai-toolkit",
-                "error_message": "",
-            },
-        )
+        phase = "swapping"
+        _append_log(log_path, "Verification succeeded; atomically swapping staged runtime into place...")
+        with _runtime_lock(app_dir):
+            if is_training_active(app_dir):
+                raise RuntimeBusyError("Cannot swap runtime while a training run is currently active.")
+            if backup_dir.exists() or backup_dir.is_symlink():
+                _rmtree_safe(backup_dir)
+            moved_old_repo = False
+            moved_old_venv = False
+            moved_new_repo = False
+            moved_new_venv = False
+            try:
+                if repo_dir.exists() or venv_dir.exists():
+                    backup_dir.mkdir(parents=True, exist_ok=True)
+                if repo_dir.exists():
+                    _reject_symlink(repo_dir, label="data/runtime/ai-toolkit")
+                    os.replace(repo_dir, backup_dir / "ai-toolkit")
+                    moved_old_repo = True
+                if venv_dir.exists():
+                    _reject_symlink(venv_dir, label="data/runtime/venv")
+                    os.replace(venv_dir, backup_dir / "venv")
+                    moved_old_venv = True
+                os.replace(staging_repo, repo_dir)
+                moved_new_repo = True
+                os.replace(staging_venv, venv_dir)
+                moved_new_venv = True
+            except Exception:
+                # Roll back any partially swapped directories so an existing working runtime stays intact.
+                if moved_new_venv and venv_dir.exists():
+                    _rmtree_safe(venv_dir)
+                if moved_new_repo and repo_dir.exists():
+                    _rmtree_safe(repo_dir)
+                if moved_old_repo and (backup_dir / "ai-toolkit").exists() and not repo_dir.exists():
+                    try:
+                        os.replace(backup_dir / "ai-toolkit", repo_dir)
+                    except OSError:
+                        pass
+                if moved_old_venv and (backup_dir / "venv").exists() and not venv_dir.exists():
+                    try:
+                        os.replace(backup_dir / "venv", venv_dir)
+                    except OSError:
+                        pass
+                raise
+
+            installed_at = int(time.time())
+            receipt = {
+                "schema_version": 1,
+                "runtime": "ostris/ai-toolkit",
+                "repository": AI_TOOLKIT_HOMEPAGE,
+                "repo_url": effective_repo_url,
+                "license": AI_TOOLKIT_LICENSE,
+                "license_accepted": True,
+                "commit": commit,
+                "repo_path": "data/runtime/ai-toolkit",
+                "venv_path": "data/runtime/venv",
+                "python_path": f"data/runtime/venv/{_venv_python_rel()}",
+                "reuse_system_torch": bool(reuse_system_torch),
+                "reused_cuda_torch": reused_cuda_torch,
+                "skipped_packages": skipped_packages,
+                "installed_at": installed_at,
+            }
+            _atomic_write_json(receipt_path, receipt)
+            _append_log(log_path, f"Swap complete. ostris/ai-toolkit ready (commit {commit or 'unknown'}).")
+            _write_install_state(
+                rt,
+                {
+                    "state": "ready",
+                    "phase": "complete",
+                    "progress_pct": 100,
+                    "pid": os.getpid(),
+                    "finished_at": installed_at,
+                    "installed_commit": commit,
+                    "installed_path": "data/runtime/ai-toolkit",
+                    "error_message": "",
+                },
+            )
+            if backup_dir.exists():
+                _rmtree_safe(backup_dir)
         return get_install_status(app_dir)
     except Exception as exc:
         msg = f"{type(exc).__name__}: {str(exc)[:300]}"
         _append_log(log_path, f"INSTALL FAILED during phase '{phase}': {msg}")
-        _write_install_state(
-            rt,
-            {
-                "state": "failed",
-                "phase": phase,
-                "pid": os.getpid(),
-                "finished_at": int(time.time()),
-                "error_message": msg,
-            },
+        still_intact = bool(
+            had_working_install
+            and prev_receipt
+            and receipt_path.is_file()
+            and (repo_dir / "run.py").is_file()
+            and venv_py.is_file()
         )
+        if still_intact:
+            _append_log(log_path, "Existing working runtime preserved after failed staged reinstall.")
+            _write_install_state(
+                rt,
+                {
+                    "state": "ready",
+                    "phase": "complete",
+                    "progress_pct": 100,
+                    "pid": os.getpid(),
+                    "finished_at": int(prev_receipt.get("installed_at") or time.time()),
+                    "installed_commit": str(prev_receipt.get("commit") or ""),
+                    "installed_path": "data/runtime/ai-toolkit",
+                    "error_message": f"Reinstall failed during {phase} (previous runtime preserved): {msg}",
+                },
+            )
+        else:
+            _write_install_state(
+                rt,
+                {
+                    "state": "failed",
+                    "phase": phase,
+                    "pid": os.getpid(),
+                    "finished_at": int(time.time()),
+                    "error_message": msg,
+                },
+            )
         raise
+    finally:
+        if staging_dir.exists() or staging_dir.is_symlink():
+            try:
+                _rmtree_safe(staging_dir)
+            except Exception:
+                pass
+        if backup_dir.exists() and (repo_dir / "run.py").is_file() and venv_py.is_file():
+            try:
+                _rmtree_safe(backup_dir)
+            except Exception:
+                pass
 
 
 def start_runtime_install(
@@ -949,136 +1084,147 @@ def start_runtime_install(
     repo_url: str | None = None,
     active_runs: list[str] | None = None,
 ) -> dict:
-    """Spawn a detached, bounded background installer process for ostris/ai-toolkit."""
+    """Spawn a detached, bounded background installer process under external data/.runtime.lock."""
     if accept_license is not True:
         raise PermissionError("license_required")
+    effective_repo_url = str(repo_url or AI_TOOLKIT_REPO_URL).strip()
+    if not effective_repo_url or effective_repo_url.startswith("-"):
+        raise RuntimeSecurityError(f"Unsafe repository URL rejected: {effective_repo_url!r}")
     rt = validate_runtime_dir(app_dir)
-    if active_runs or is_training_active(app_dir):
-        raise RuntimeBusyError("Cannot install runtime while a training run is currently active.")
-    if is_install_active(app_dir):
-        raise RuntimeBusyError("Runtime installation is already in progress.")
 
-    rt.mkdir(parents=True, exist_ok=True)
-    env = _build_installer_env(rt)
-    effective_repo_url = str(repo_url or AI_TOOLKIT_REPO_URL)
-    log_path = rt / INSTALL_LOG_FILE
-    _reject_symlink(log_path, label=INSTALL_LOG_FILE)
-    install_id = uuid.uuid4().hex[:12]
-    started_at = int(time.time())
+    with _runtime_lock(app_dir):
+        if active_runs or is_training_active(app_dir):
+            raise RuntimeBusyError("Cannot install runtime while a training run is currently active.")
+        if is_install_active(app_dir):
+            raise RuntimeBusyError("Runtime installation is already in progress.")
 
-    # Start a clean install log for this installation run.
-    ts = time.strftime("%Y-%m-%d %H:%M:%S")
-    log_path.write_text(
-        f"[{ts}] Queued ostris/ai-toolkit installation (id={install_id}, reuse_system_torch={bool(reuse_system_torch)}).\n",
-        encoding="utf-8",
-    )
+        rt.mkdir(parents=True, exist_ok=True)
+        env = _build_installer_env(rt)
+        log_path = rt / INSTALL_LOG_FILE
+        _reject_symlink(log_path, label=INSTALL_LOG_FILE)
+        install_id = uuid.uuid4().hex[:12]
+        started_at = int(time.time())
 
-    _write_install_state(
-        rt,
-        {
-            "install_id": install_id,
+        # Start a clean install log for this installation run.
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        log_path.write_text(
+            f"[{ts}] Queued ostris/ai-toolkit installation (id={install_id}, reuse_system_torch={bool(reuse_system_torch)}).\n",
+            encoding="utf-8",
+        )
+
+        _write_install_state(
+            rt,
+            {
+                "install_id": install_id,
+                "state": "installing",
+                "phase": "starting",
+                "progress_pct": 2,
+                "pid": 0,
+                "started_at": started_at,
+                "finished_at": 0,
+                "reuse_system_torch": bool(reuse_system_torch),
+                "license_accepted": True,
+                "repository": AI_TOOLKIT_HOMEPAGE,
+                "license": AI_TOOLKIT_LICENSE,
+                "installed_commit": "",
+                "error_message": "",
+            },
+        )
+
+        worker_cmd = [
+            sys.executable,
+            "-B",
+            str(Path(__file__).resolve()),
+            "--install-worker",
+            "--app-dir",
+            str(app_dir.resolve()),
+            "--install-id",
+            install_id,
+            "--timeout-seconds",
+            str(float(timeout_seconds)),
+            "--repo-url",
+            effective_repo_url,
+        ]
+        worker_cmd.append("--reuse-system-torch" if reuse_system_torch else "--no-reuse-system-torch")
+
+        popen_kwargs: dict = {
+            "cwd": str(rt),
+            "stdin": subprocess.DEVNULL,
+            "env": env,
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "DETACHED_PROCESS", 0)
+            )
+        else:
+            popen_kwargs["start_new_session"] = True
+
+        with log_path.open("ab") as log_fh:
+            popen_kwargs["stdout"] = log_fh
+            popen_kwargs["stderr"] = subprocess.STDOUT
+            proc = subprocess.Popen(worker_cmd, **popen_kwargs)
+        _reap_detached_procs()
+        _DETACHED_PROCS.append(proc)
+
+        # Record spawned PID while still holding data/.runtime.lock so concurrent callers see it atomically.
+        with _state_lock(rt):
+            cur = _read_json_dict(rt / INSTALL_STATE_FILE) or {}
+            if cur.get("install_id") == install_id and cur.get("state") == "installing" and not cur.get("pid"):
+                cur["pid"] = proc.pid
+                cur["updated_at"] = int(time.time())
+                cur["log_tail"] = _read_log_tail(log_path)
+                _atomic_write_json(rt / INSTALL_STATE_FILE, cur)
+
+        return {
             "state": "installing",
             "phase": "starting",
-            "progress_pct": 2,
-            "pid": 0,
+            "pid": int(proc.pid),
+            "pid_alive": _is_pid_alive(proc.pid),
             "started_at": started_at,
-            "finished_at": 0,
             "reuse_system_torch": bool(reuse_system_torch),
-            "license_accepted": True,
+            "installed_path": "data/runtime/ai-toolkit",
+            "log_path": "data/runtime/install.log",
             "repository": AI_TOOLKIT_HOMEPAGE,
             "license": AI_TOOLKIT_LICENSE,
-            "installed_commit": "",
-            "error_message": "",
-        },
-    )
-
-    worker_cmd = [
-        sys.executable,
-        "-B",
-        str(Path(__file__).resolve()),
-        "--install-worker",
-        "--app-dir",
-        str(app_dir.resolve()),
-        "--install-id",
-        install_id,
-        "--timeout-seconds",
-        str(float(timeout_seconds)),
-        "--repo-url",
-        effective_repo_url,
-    ]
-    worker_cmd.append("--reuse-system-torch" if reuse_system_torch else "--no-reuse-system-torch")
-
-    popen_kwargs: dict = {
-        "cwd": str(rt),
-        "stdin": subprocess.DEVNULL,
-        "env": env,
-        "close_fds": True,
-    }
-    if os.name == "nt":
-        popen_kwargs["creationflags"] = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
-        )
-    else:
-        popen_kwargs["start_new_session"] = True
-
-    with log_path.open("ab") as log_fh:
-        popen_kwargs["stdout"] = log_fh
-        popen_kwargs["stderr"] = subprocess.STDOUT
-        proc = subprocess.Popen(worker_cmd, **popen_kwargs)
-    _reap_detached_procs()
-    _DETACHED_PROCS.append(proc)
-
-    # Record spawned PID only if the worker hasn't already updated state with its own PID/result.
-    with _state_lock(rt):
-        cur = _read_json_dict(rt / INSTALL_STATE_FILE) or {}
-        if cur.get("install_id") == install_id and cur.get("state") == "installing" and not cur.get("pid"):
-            cur["pid"] = proc.pid
-            cur["updated_at"] = int(time.time())
-            cur["log_tail"] = _read_log_tail(log_path)
-            _atomic_write_json(rt / INSTALL_STATE_FILE, cur)
-
-    return {
-        "state": "installing",
-        "phase": "starting",
-        "pid": int(proc.pid),
-        "pid_alive": _is_pid_alive(proc.pid),
-        "started_at": started_at,
-        "reuse_system_torch": bool(reuse_system_torch),
-        "installed_path": "data/runtime/ai-toolkit",
-        "log_path": "data/runtime/install.log",
-        "repository": AI_TOOLKIT_HOMEPAGE,
-        "license": AI_TOOLKIT_LICENSE,
-    }
+        }
 
 
 def remove_runtime(app_dir: Path, *, active_runs: list[str] | None = None) -> dict:
-    """Safely remove data/runtime/ unless an install or training run is currently active."""
+    """Safely remove data/runtime/ under external data/.runtime.lock unless an install or training run is active."""
     rt = validate_runtime_dir(app_dir)
-    if is_install_active(app_dir):
-        raise RuntimeBusyError("Cannot remove runtime while an installation is currently in progress.")
-    if active_runs or is_training_active(app_dir):
-        raise RuntimeBusyError("Cannot remove runtime while a training run is currently active.")
-    if not rt.exists():
+    with _runtime_lock(app_dir):
+        if is_install_active(app_dir):
+            raise RuntimeBusyError("Cannot remove runtime while an installation is currently in progress.")
+        if active_runs or is_training_active(app_dir):
+            raise RuntimeBusyError("Cannot remove runtime while a training run is currently active.")
+        if not rt.exists():
+            return {
+                "removed": False,
+                "state": "not_installed",
+                "message": "Runtime directory data/runtime/ is already absent.",
+            }
+        _rmtree_safe(rt)
         return {
-            "removed": False,
+            "removed": True,
             "state": "not_installed",
-            "message": "Runtime directory data/runtime/ is already absent.",
+            "message": "Removed isolated ostris/ai-toolkit runtime under data/runtime/.",
         }
-    _rmtree_safe(rt)
-    return {
-        "removed": True,
-        "state": "not_installed",
-        "message": "Removed isolated ostris/ai-toolkit runtime under data/runtime/.",
-    }
 
 
 def estimate_vram_mb(arch: str, resolution: int, rank: int) -> int | None:
     """Approximate MiB for quantized batch-one training, not a device probe."""
     # Fixed model footprint plus activations at 1024px and adapters at rank 16.
     preset = {
+        "flux2": (14336, 5120, 1024),
         "flux": (12288, 5120, 1024),
+        "wan22": (16384, 7168, 1024),
         "wan21": (16384, 7168, 1024),
+        "qwen_image": (14336, 5120, 1024),
+        "ltx_video": (10240, 5120, 1024),
+        "hunyuan_video": (15360, 6144, 1024),
+        "z_image": (10240, 4096, 1024),
         "sdxl": (5120, 2560, 512),
     }.get(arch)
     if preset is None:
@@ -1199,19 +1345,19 @@ def run_training(
     report,
     timeout_seconds: float = 14000.0,
 ) -> Path:
-    py, script, missing = check_runtime(app_dir)
-    if missing or py is None or script is None:
-        raise RuntimeError("ai-toolkit runtime missing: " + ", ".join(missing))
+    with _runtime_lock(app_dir):
+        py, script, missing = check_runtime(app_dir)
+        if missing or py is None or script is None:
+            raise RuntimeError("ai-toolkit runtime missing: " + ", ".join(missing))
+        rt = validate_runtime_dir(app_dir)
+        active_marker = _train_active_marker(rt, run_id)
+        _atomic_write_json(active_marker, {"run_id": run_id, "pid": os.getpid(), "started_at": int(time.time())})
 
-    rt = validate_runtime_dir(app_dir)
     work_dir = app_dir / "data" / "outputs" / run_id
     work_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = rt / "cache"
     for sub in (cache_dir, cache_dir / "tmp", cache_dir / "hf", cache_dir / "torch", cache_dir / "pip"):
         sub.mkdir(parents=True, exist_ok=True)
-
-    active_marker = rt / TRAIN_ACTIVE_FILE
-    _atomic_write_json(active_marker, {"run_id": run_id, "pid": os.getpid(), "started_at": int(time.time())})
 
     try:
         # Stage images + captions on an isolated copy inside work_dir so user .txt

@@ -264,12 +264,17 @@ class TestRuntimeInstaller(unittest.TestCase):
         self.assertEqual(status["installed_path"], "data/runtime/ai-toolkit")
         self.assertEqual(len(status["installed_commit"]), 40)
 
-        # Verify git clone --depth 1 into data/runtime/ai-toolkit
+        # Verify git clone --depth 1 into staged data/runtime/.staging_<id>/ai-toolkit and swapped into place
         clone_cmd = recorded["run_cmds"][0]
         self.assertIn("--depth", clone_cmd)
         self.assertIn("1", clone_cmd)
+        self.assertIn("--", clone_cmd)
         self.assertIn(runner.AI_TOOLKIT_REPO_URL, clone_cmd)
-        self.assertTrue(clone_cmd[-1].endswith(os.path.join("data", "runtime", "ai-toolkit")))
+        clone_target = Path(clone_cmd[-1])
+        self.assertEqual(clone_target.name, "ai-toolkit")
+        self.assertTrue(clone_target.parent.name.startswith(".staging_"))
+        self.assertEqual(clone_target.parent.parent, (self.tmp_path / "data" / "runtime").resolve())
+        self.assertTrue((self.tmp_path / "data" / "runtime" / "ai-toolkit" / "run.py").is_file())
 
         # Verify venv created with --system-site-packages
         venv_cmd = recorded["run_cmds"][1]
@@ -585,7 +590,7 @@ class TestRuntimeInstaller(unittest.TestCase):
 
     def test_manifest_v020_schema_and_ui_installer_parity(self) -> None:
         manifest = json.loads((ROOT / "rocko-app.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.2.2")
+        self.assertEqual(manifest["version"], "0.2.3")
         self.assertTrue(manifest["resources"]["gpu"])
         tool_names = {t["name"] for t in manifest["tools"]}
         self.assertTrue({"runtime_install", "runtime_install_status", "runtime_remove"}.issubset(tool_names))

@@ -52,19 +52,34 @@ class Fail(RuntimeError):
 
 
 def connect(db_path: str, read_only: bool = False) -> sqlite3.Connection:
-    con = sqlite3.connect(str(db_path), timeout=30.0)
+    path = Path(str(db_path))
+    if read_only:
+        if not path.is_file():
+            con = sqlite3.connect(":memory:")
+            con.row_factory = sqlite3.Row
+            con.executescript(SCHEMA_SQL)
+            con.execute("PRAGMA query_only=ON")
+            return con
+        uri = path.resolve().as_uri() + "?mode=ro"
+        con = sqlite3.connect(uri, uri=True, timeout=30.0)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA busy_timeout=30000")
+        con.execute("PRAGMA query_only=ON")
+        return con
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(path), timeout=30.0)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA busy_timeout=30000")
-    if not read_only:
-        con.execute("PRAGMA journal_mode=WAL")
-        con.executescript(SCHEMA_SQL)
-        cols = {r[1] for r in con.execute("PRAGMA table_info(lora_runs)").fetchall()}
-        if "pid" not in cols:
-            con.execute("ALTER TABLE lora_runs ADD COLUMN pid INTEGER NOT NULL DEFAULT 0")
-    else:
-        if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lora_datasets'").fetchone():
-            con.executescript(SCHEMA_SQL)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.executescript(SCHEMA_SQL)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(lora_runs)").fetchall()}
+    if "pid" not in cols:
+        con.execute("ALTER TABLE lora_runs ADD COLUMN pid INTEGER NOT NULL DEFAULT 0")
     return con
+
+
+def _is_missing_table(exc: sqlite3.OperationalError) -> bool:
+    return "no such table" in str(exc).lower()
 
 
 def sha256_file(path: Path) -> str:
@@ -76,9 +91,14 @@ def sha256_file(path: Path) -> str:
 
 
 def list_datasets(con: sqlite3.Connection) -> list[dict]:
-    rows = con.execute(
-        "SELECT id, name, trigger_word, items_json, revision FROM lora_datasets ORDER BY updated_at_ns DESC LIMIT 100"
-    ).fetchall()
+    try:
+        rows = con.execute(
+            "SELECT id, name, trigger_word, items_json, revision FROM lora_datasets ORDER BY updated_at_ns DESC LIMIT 100"
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if _is_missing_table(exc):
+            return []
+        raise
     return [
         {
             "id": r["id"],
@@ -92,7 +112,12 @@ def list_datasets(con: sqlite3.Connection) -> list[dict]:
 
 
 def get_dataset(con: sqlite3.Connection, did: str) -> dict:
-    r = con.execute("SELECT * FROM lora_datasets WHERE id=?", (did,)).fetchone()
+    try:
+        r = con.execute("SELECT * FROM lora_datasets WHERE id=?", (did,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if _is_missing_table(exc):
+            raise Fail("lora.not_found", f"Dataset {did!r} not found") from exc
+        raise
     if r is None:
         raise Fail("lora.not_found", f"Dataset {did!r} not found")
     return {
@@ -141,14 +166,21 @@ def save_dataset(con: sqlite3.Connection, a: dict) -> tuple[str, int]:
             if row is None:
                 raise Fail("lora.not_found", f"Dataset {did!r} not found")
             cur = int(row["revision"])
-            if exp is not None and cur != exp:
-                raise Fail("lora.revision_conflict", f"Expected rev {exp}, current is {cur}", current_revision=cur)
+            if exp is None or cur != exp:
+                raise Fail(
+                    "lora.revision_conflict",
+                    f"Expected rev {exp!r}, current is {cur}",
+                    status=409,
+                    current_revision=cur,
+                )
             rev = cur + 1
             con.execute(
                 "UPDATE lora_datasets SET name=?, trigger_word=?, folder=?, items_json=?, revision=?, updated_at_ns=? WHERE id=?",
                 (a["name"].strip(), a["trigger_word"].strip(), a["folder"].strip(), encoded, rev, now, did),
             )
         else:
+            if exp not in (None, 0):
+                raise Fail("lora.revision_conflict", f"Expected rev {exp!r} on new dataset", status=409, current_revision=0)
             did = "ds-" + uuid.uuid4().hex[:10]
             rev = 1
             con.execute(
@@ -165,7 +197,12 @@ def save_dataset(con: sqlite3.Connection, a: dict) -> tuple[str, int]:
 
 
 def list_plans(con: sqlite3.Connection) -> list[dict]:
-    rows = con.execute("SELECT * FROM lora_plans ORDER BY updated_at_ns DESC LIMIT 100").fetchall()
+    try:
+        rows = con.execute("SELECT * FROM lora_plans ORDER BY updated_at_ns DESC LIMIT 100").fetchall()
+    except sqlite3.OperationalError as exc:
+        if _is_missing_table(exc):
+            return []
+        raise
     return [
         {
             "id": r["id"],
@@ -184,7 +221,12 @@ def list_plans(con: sqlite3.Connection) -> list[dict]:
 
 
 def get_plan(con: sqlite3.Connection, pid: str) -> dict:
-    r = con.execute("SELECT * FROM lora_plans WHERE id=?", (pid,)).fetchone()
+    try:
+        r = con.execute("SELECT * FROM lora_plans WHERE id=?", (pid,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if _is_missing_table(exc):
+            raise Fail("lora.not_found", f"Plan {pid!r} not found") from exc
+        raise
     if r is None:
         raise Fail("lora.not_found", f"Plan {pid!r} not found")
     return dict(r)
@@ -202,14 +244,21 @@ def save_plan(con: sqlite3.Connection, a: dict) -> tuple[str, int]:
             if row is None:
                 raise Fail("lora.not_found", f"Plan {pid!r} not found")
             cur = int(row["revision"])
-            if exp is not None and cur != exp:
-                raise Fail("lora.revision_conflict", f"Expected rev {exp}, current is {cur}", current_revision=cur)
+            if exp is None or cur != exp:
+                raise Fail(
+                    "lora.revision_conflict",
+                    f"Expected rev {exp!r}, current is {cur}",
+                    status=409,
+                    current_revision=cur,
+                )
             rev = cur + 1
             con.execute(
                 "UPDATE lora_plans SET name=?, dataset_id=?, arch=?, base_model=?, rank=?, steps=?, learning_rate=?, resolution=?, revision=?, updated_at_ns=? WHERE id=?",
                 (a["name"].strip(), a["dataset_id"], a["arch"], a["base_model"].strip(), a["rank"], a["steps"], a["learning_rate"], a["resolution"], rev, now, pid),
             )
         else:
+            if exp not in (None, 0):
+                raise Fail("lora.revision_conflict", f"Expected rev {exp!r} on new plan", status=409, current_revision=0)
             pid = "plan-" + uuid.uuid4().hex[:10]
             rev = 1
             con.execute(
@@ -274,10 +323,20 @@ def reconcile_stale_runs(con: sqlite3.Connection, is_pid_alive_fn, *, stale_afte
 
 
 def list_runs(con: sqlite3.Connection) -> list[dict]:
-    rows = con.execute("SELECT id, plan_id, status, relative_path, sha256, created_at FROM lora_runs ORDER BY created_at DESC LIMIT 80").fetchall()
+    try:
+        rows = con.execute("SELECT id, plan_id, status, relative_path, sha256, created_at FROM lora_runs ORDER BY created_at DESC LIMIT 80").fetchall()
+    except sqlite3.OperationalError as exc:
+        if _is_missing_table(exc):
+            return []
+        raise
     return [dict(r) for r in rows]
 
 
 def active_run_ids(con: sqlite3.Connection) -> list[str]:
-    rows = con.execute("SELECT id FROM lora_runs WHERE status = 'running' ORDER BY created_at DESC LIMIT 20").fetchall()
+    try:
+        rows = con.execute("SELECT id FROM lora_runs WHERE status = 'running' ORDER BY created_at DESC LIMIT 20").fetchall()
+    except sqlite3.OperationalError as exc:
+        if _is_missing_table(exc):
+            return []
+        raise
     return [str(r["id"]) for r in rows]
