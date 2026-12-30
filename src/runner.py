@@ -1073,16 +1073,54 @@ def remove_runtime(app_dir: Path, *, active_runs: list[str] | None = None) -> di
     }
 
 
+def estimate_vram_mb(arch: str, resolution: int, rank: int) -> int | None:
+    """Approximate MiB for quantized batch-one training, not a device probe."""
+    # Fixed model footprint plus activations at 1024px and adapters at rank 16.
+    preset = {
+        "flux": (12288, 5120, 1024),
+        "wan21": (16384, 7168, 1024),
+        "sdxl": (5120, 2560, 512),
+    }.get(arch)
+    if preset is None:
+        return None
+    if resolution <= 0 or rank <= 0:
+        raise ValueError("Resolution and rank must be positive")
+    fixed, pixels, adapters = preset
+    return fixed + (pixels * resolution**2 + 1024**2 - 1) // 1024**2 + adapters * rank // 16
+
+
+def dataset_relative(value: str, *, folder: bool = False) -> str:
+    raw = value.strip().replace("\\", "/")
+    parts = raw.rstrip("/").split("/")
+    if raw.startswith("/") or ":" in raw or "\x00" in raw or any(
+        not part or part != part.strip() or part.endswith(".") for part in parts
+    ):
+        raise RuntimeSecurityError(f"Unsafe dataset path: {value}")
+    if folder and parts[:2] == ["data", "datasets"]:
+        parts = parts[2:]
+        if not parts or parts[:2] == ["data", "datasets"]:
+            raise RuntimeSecurityError("Expected a folder beneath data/datasets")
+    return "/".join(parts)
+
+
+def dataset_child(root: Path, relative: str) -> Path:
+    """Check each existing component even when the final file isn't staged yet."""
+    _reject_symlink(root, label="dataset root")
+    current = root.resolve()
+    for part in dataset_relative(relative).split("/"):
+        current = current / part
+        _reject_symlink(current, label="dataset path")
+        if current.resolve() != current:
+            raise RuntimeSecurityError("Dataset path escaped its root")
+    return current
+
+
 def _stage_dataset_copy(dataset: dict, dataset_dir: Path, staged_dir: Path) -> Path:
     """Stage dataset images and captions inside work_dir so user files in dataset_dir are never overwritten."""
     staged_dir.mkdir(parents=True, exist_ok=True)
     base = dataset_dir.resolve()
     for idx, item in enumerate(dataset["items"]):
-        rel_name = str(item["filename"]).replace("\\", "/").lstrip("/")
-        if has_parent_traversal(rel_name) or is_c_drive_path(rel_name):
-            raise RuntimeSecurityError(f"Unsafe dataset filename: {item['filename']}")
-        raw_img = dataset_dir / rel_name
-        _reject_symlink(raw_img, label=f"dataset image {rel_name}")
+        raw_img = dataset_child(dataset_dir, str(item["filename"]))
         src_img = raw_img.resolve()
         if not src_img.is_relative_to(base) or not src_img.is_file():
             raise RuntimeError(f"Dataset image missing or outside dataset folder: {item['filename']}")

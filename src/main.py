@@ -32,29 +32,28 @@ def _writable(ctx: dict) -> None:
 
 
 def _safe_dataset_dir(app_dir: Path, folder: str) -> Path | None:
-    raw = (folder or "").strip()
-    if not raw or runner.is_c_drive_path(raw) or runner.has_parent_traversal(raw):
-        return None
-    if raw.startswith(("/", "\\")):
-        return None
-    clean = raw.replace("\\", "/").lstrip("/")
-    if not clean or ".." in Path(clean).parts:
-        return None
-    root_raw = app_dir / "data" / "datasets"
-    if root_raw.is_symlink():
-        return None
-    root = root_raw.resolve(strict=False)
-    cur = root
-    for part in Path(clean).parts:
-        cur = cur / part
-        if cur.is_symlink():
-            return None
-    target = (root / clean).resolve(strict=False)
-    if runner.is_c_drive_path(target):
-        return None
-    if target != root and root not in target.parents:
-        return None
-    return target
+    try:
+        relative = runner.dataset_relative(folder, folder=True)
+        root = runner.dataset_child(app_dir, "data/datasets")
+        target = runner.dataset_child(root, relative).resolve()
+        if target != root.resolve() and not runner.is_c_drive_path(target):
+            return target
+    except (OSError, RuntimeError, runner.RuntimeSecurityError):
+        pass
+    return None
+
+
+def _validated_dataset(app: Path, dataset: dict) -> dict:
+    folder = runner.dataset_relative(str(dataset.get("folder") or ""), folder=True)
+    directory = _safe_dataset_dir(app, folder)
+    if directory is None:
+        raise Fail("runtime.unsafe_path", "Unsafe dataset folder")
+    items = []
+    for item in dataset.get("items") or []:
+        filename = runner.dataset_relative(str(item.get("filename") or ""))
+        runner.dataset_child(directory, filename)
+        items.append({**item, "filename": filename})
+    return {**dataset, "folder": folder, "items": items}
 
 
 def _validate_user_rel_path(value: str, *, label: str) -> None:
@@ -99,8 +98,23 @@ def _resolve_base_model(app_dir: Path, raw_base: str) -> tuple[str, str | None]:
     return str(resolved), None
 
 
-def _check_plan(app_dir: Path, plan: dict, dataset: dict) -> tuple[list[dict], Path | None, list[str], dict]:
+def _check_plan(app_dir: Path, plan: dict, dataset: dict, available_vram_mb=None) -> tuple[list[dict], Path | None, list[str], dict]:
     issues: list[dict] = []
+    try:
+        estimate = runner.estimate_vram_mb(plan["arch"], plan["resolution"], plan["rank"])
+    except ValueError as exc:
+        issues.append({"level": "error", "message": str(exc)})
+    else:
+        if estimate is not None:
+            message = f"Estimated VRAM for {plan['arch']}: {estimate} MiB"
+            level = "info"
+            if available_vram_mb is not None:
+                if type(available_vram_mb) is not int or available_vram_mb < 0:
+                    raise Fail("lora.invalid", "Invalid available_vram_mb")
+                message += f", available: {available_vram_mb} MiB"
+                if estimate > available_vram_mb:
+                    level = "error"
+            issues.append({"level": level, "message": message})
     ds_dir = _safe_dataset_dir(app_dir, dataset["folder"])
     if ds_dir is None or not ds_dir.is_dir():
         issues.append({"level": "error", "message": f"Dataset folder data/datasets/{dataset['folder']} not found"})
@@ -113,20 +127,19 @@ def _check_plan(app_dir: Path, plan: dict, dataset: dict) -> tuple[list[dict], P
         issues.append({"level": "error", "message": "Dataset has no image/caption items"})
     stems: set[str] = set()
     for item in dataset["items"]:
-        fn = str(item["filename"])
-        if runner.has_parent_traversal(fn) or runner.is_c_drive_path(fn):
-            issues.append({"level": "error", "message": f"Unsafe dataset image path: {fn}"})
+        try:
+            fn = runner.dataset_relative(str(item["filename"]))
+            if ds_dir:
+                img_path = runner.dataset_child(ds_dir, fn)
+        except runner.RuntimeSecurityError as exc:
+            issues.append({"level": "error", "message": str(exc)})
             continue
         st = Path(fn).stem.lower()
         if st in stems:
             issues.append({"level": "warning", "message": f"Duplicate filename stem '{st}' will share one .txt caption"})
         stems.add(st)
-        if ds_dir and ds_dir.is_dir():
-            img_path = ds_dir / fn
-            if img_path.is_symlink():
-                issues.append({"level": "error", "message": f"Symlinked dataset image rejected: {fn}"})
-            elif not img_path.is_file():
-                issues.append({"level": "error", "message": f"Missing dataset image: {fn}"})
+        if ds_dir and ds_dir.is_dir() and not img_path.is_file():
+            issues.append({"level": "error", "message": f"Missing dataset image: {fn}"})
     install_status = runner.get_install_status(app_dir)
     _, _, missing = runner.check_runtime(app_dir)
     if install_status["state"] == "installing":
@@ -156,7 +169,8 @@ def dataset_list(_a: dict, ctx: dict) -> dict:
 
 def dataset_get(a: dict, ctx: dict) -> dict:
     with closing(store.connect(ctx["db_path"], True)) as c:
-        return {"ok": True, "dataset": store.get_dataset(c, str(a.get("dataset_id") or ""))}
+        dataset = store.get_dataset(c, str(a.get("dataset_id") or ""))
+        return {"ok": True, "dataset": _validated_dataset(_app_dir(ctx), dataset)}
 
 
 def dataset_save(a: dict, ctx: dict) -> dict:
@@ -164,13 +178,7 @@ def dataset_save(a: dict, ctx: dict) -> dict:
     if not str(a.get("name") or "").strip():
         raise Fail("lora.invalid", "Dataset name is required")
     _validate_user_rel_path(str(a.get("folder") or ""), label="Dataset folder")
-    if str(a.get("folder") or "").strip().startswith(("/", "\\")):
-        raise Fail("runtime.unsafe_path", "Dataset folder must be relative to data/datasets/")
-    for item in a.get("items") or []:
-        fn = str(item.get("filename") or "")
-        _validate_user_rel_path(fn, label="Dataset image filename")
-        if fn.strip().startswith(("/", "\\")):
-            raise Fail("runtime.unsafe_path", "Dataset image filename must be relative")
+    a = _validated_dataset(_app_dir(ctx), a)
     with closing(store.connect(ctx["db_path"], False)) as c:
         did, rev = store.save_dataset(c, a)
     return {"ok": True, "dataset_id": did, "revision": rev}
@@ -191,6 +199,7 @@ def plan_save(a: dict, ctx: dict) -> dict:
     if model_err:
         raise Fail("runtime.unsafe_path", model_err)
     with closing(store.connect(ctx["db_path"], False)) as c:
+        _validated_dataset(app, store.get_dataset(c, a["dataset_id"]))
         pid, rev = store.save_plan(c, a)
     return {"ok": True, "plan_id": pid, "revision": rev}
 
@@ -200,7 +209,7 @@ def preflight(a: dict, ctx: dict) -> dict:
     with closing(store.connect(ctx["db_path"], True)) as c:
         plan = store.get_plan(c, str(a.get("plan_id") or ""))
         ds = store.get_dataset(c, plan["dataset_id"])
-    issues, _, _, install_status = _check_plan(app, plan, ds)
+    issues, _, _, install_status = _check_plan(app, plan, ds, ctx.get("available_vram_mb"))
     return {
         "ok": True,
         "ready": not any(i["level"] == "error" for i in issues),
@@ -217,12 +226,13 @@ def train_lora(a: dict, ctx: dict) -> dict:
     with closing(store.connect(ctx["db_path"], False)) as c:
         plan = store.get_plan(c, str(a.get("plan_id") or ""))
         ds = store.get_dataset(c, plan["dataset_id"])
-        issues, ds_dir, missing, _ = _check_plan(app, plan, ds)
+        issues, ds_dir, missing, _ = _check_plan(app, plan, ds, ctx.get("available_vram_mb"))
         if missing:
             raise Fail("runtime.missing", "ai-toolkit runtime missing: " + ", ".join(missing))
         errs = [i["message"] for i in issues if i["level"] == "error"]
         if errs or ds_dir is None:
             raise Fail("lora.not_ready", errs[0] if errs else "Dataset folder invalid")
+        ds = _validated_dataset(app, ds)
         rid = store.new_run(c, plan["id"], pid=runner.os.getpid())
         prog = ctx.get("report_progress") or (lambda _p, _m: None)
         resolved_model, model_err = _resolve_base_model(app, str(plan.get("base_model") or ""))

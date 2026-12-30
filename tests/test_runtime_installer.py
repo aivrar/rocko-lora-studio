@@ -585,7 +585,7 @@ class TestRuntimeInstaller(unittest.TestCase):
 
     def test_manifest_v020_schema_and_ui_installer_parity(self) -> None:
         manifest = json.loads((ROOT / "rocko-app.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.2.1")
+        self.assertEqual(manifest["version"], "0.2.2")
         self.assertTrue(manifest["resources"]["gpu"])
         tool_names = {t["name"] for t in manifest["tools"]}
         self.assertTrue({"runtime_install", "runtime_install_status", "runtime_remove"}.issubset(tool_names))
