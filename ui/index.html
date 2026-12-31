@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>Rocko LoRA Studio</title>
   <link rel="stylesheet" href="shell.css">
 </head>
@@ -11,7 +12,7 @@
     <div id="shell-status" class="notice" hidden></div>
     <header class="bar">
       <strong>Rocko LoRA Studio</strong>
-      <span class="pill tabular">v0.3.0</span>
+      <span class="pill tabular">v0.3.1</span>
       <span id="rt-pill" class="pill">Checking runtime…</span>
       <button id="btn-refresh" class="btn" type="button">Refresh</button>
       <button id="btn-toggle-logs" class="btn" type="button">Runtime Logs</button>

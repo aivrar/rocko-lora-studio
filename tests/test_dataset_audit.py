@@ -376,7 +376,7 @@ class TestDatasetAudit(unittest.TestCase):
         raw_manifest = manifest_path.read_bytes()
         self.assertLess(len(raw_manifest), 65_536)
         manifest = json.loads(raw_manifest.decode("utf-8"))
-        self.assertEqual(manifest["version"], "0.3.0")
+        self.assertEqual(manifest["version"], "0.3.1")
         self.assertIn("workspace.read", manifest["permissions"])
 
         audit_tool = next(t for t in manifest["tools"] if t["name"] == "dataset_audit")
@@ -411,7 +411,7 @@ class TestDatasetAudit(unittest.TestCase):
         except ImportError:
             return
         loaded = load_manifest_file(manifest_path, expected_app_id="rocko-lora-studio")
-        self.assertEqual(loaded.version, "0.3.0")
+        self.assertEqual(loaded.version, "0.3.1")
         files = collect_distributable_files(ROOT)
         self.assertEqual(scan_distributable_files_for_secrets(files), [])
 

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "app_id": "rocko-lora-studio",
   "name": "Rocko LoRA Studio",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Dataset preparation, captioning, 1-click ostris/ai-toolkit runtime installation, and FLUX.2 / Wan 2.2 / Qwen-Image / LTX-Video / HunyuanVideo / Z-Image / Flux / Wan 2.1 / SDXL LoRA training studio.",
   "tier": 2,
   "uses_rocko_components": [],
@@ -713,7 +713,7 @@
     },
     {
       "name": "plan_save",
-      "description": "Create or update a FLUX.2 / Wan 2.2 / Qwen-Image / LTX-Video / HunyuanVideo / Z-Image / Flux / Wan 2.1 / SDXL LoRA training plan.",
+      "description": "Create or update a LoRA training plan (FLUX.2/Wan/Qwen-Image/Video/SDXL). Offline-only: base_model must be a local path under data/models/... or an allowed models root (no remote repo IDs or C: paths).",
       "handler": "python",
       "permissions": [
         "data.read",
