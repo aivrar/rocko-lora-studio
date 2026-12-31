@@ -11,6 +11,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import audit  # noqa: E402
 import runner  # noqa: E402
 import store  # noqa: E402
 from store import Fail  # noqa: E402
@@ -170,13 +171,13 @@ def _has_denied_model_segment(path: str | Path, base: str | Path | None = None) 
     segs = _path_segments(path)
     for seg in segs:
         low = seg.lower()
-        if low in _DENIED_MODEL_SEGMENTS or low.startswith(".env") or low == "agentrocko_apps":
+        if low in _DENIED_MODEL_SEGMENTS or low.startswith(".env"):
             return True
     if base is not None and _within(path, base):
         rel_segs = [s.lower() for s in segs[len(_path_segments(base)):]]
         if "agentrocko" in rel_segs or "agentrocko_apps" in rel_segs:
             return True
-    elif any(s.lower() == "agentrocko" for s in segs):
+    elif any(s.lower() in ("agentrocko", "agentrocko_apps") for s in segs):
         return True
     return False
 
@@ -231,8 +232,13 @@ def _allowed_model_dirs(app_dir: Path, ctx: dict | None = None) -> list[Path]:
         resolved = p.resolve(strict=False)
         if runner.is_c_drive_path(resolved) or _is_bare_or_broad_dir(resolved):
             continue
+        # An installed app can itself live below AgentRocko_apps.
         segs = [s.lower() for s in _path_segments(resolved)]
-        if any(s in _DENIED_MODEL_SEGMENTS or s.startswith(".env") or s == "agentrocko_apps" for s in segs):
+        if any(s in _DENIED_MODEL_SEGMENTS or s.startswith(".env") for s in segs):
+            continue
+        if "agentrocko_apps" in segs and (
+            not _within(resolved, app_dir.resolve()) or _has_denied_model_segment(resolved, app_dir.resolve())
+        ):
             continue
         candidates.append(p)
 
@@ -404,6 +410,25 @@ def dataset_save(a: dict, ctx: dict) -> dict:
     return {"ok": True, "dataset_id": did, "revision": rev}
 
 
+def dataset_audit(a: dict, ctx: dict) -> dict:
+    app = _app_dir(ctx)
+    did = str(a.get("dataset_id") or "")
+    _reject_control_chars(did, "dataset_id")
+    if not did.strip():
+        raise Fail("lora.invalid", "dataset_id is required")
+    with closing(store.connect(ctx["db_path"], True)) as c:
+        dataset = store.get_dataset(c, did)
+    report = audit.audit_dataset(
+        app,
+        dataset,
+        arch=a.get("arch"),
+        rank=int(a.get("rank", 16)),
+        resolution=int(a.get("resolution", 1024)),
+        min_caption_chars=int(a.get("min_caption_chars", audit.DEFAULT_MIN_CAPTION_CHARS)),
+    )
+    return {"ok": True, **report}
+
+
 def plan_list(_a: dict, ctx: dict) -> dict:
     _app_dir(ctx)
     with closing(store.connect(ctx["db_path"], True)) as c:
@@ -559,6 +584,7 @@ TOOLS = {
         dataset_list,
         dataset_get,
         dataset_save,
+        dataset_audit,
         plan_list,
         plan_save,
         preflight,

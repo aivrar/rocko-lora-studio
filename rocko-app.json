@@ -2,7 +2,7 @@
   "schema_version": 1,
   "app_id": "rocko-lora-studio",
   "name": "Rocko LoRA Studio",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Dataset preparation, captioning, 1-click ostris/ai-toolkit runtime installation, and FLUX.2 / Wan 2.2 / Qwen-Image / LTX-Video / HunyuanVideo / Z-Image / Flux / Wan 2.1 / SDXL LoRA training studio.",
   "tier": 2,
   "uses_rocko_components": [],
@@ -23,6 +23,7 @@
   "permissions": [
     "data.read",
     "data.write",
+    "workspace.read",
     "network",
     "gpu.use"
   ],
@@ -267,6 +268,357 @@
                 "type": "integer"
               },
               "current_revision": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "dataset_audit",
+      "description": "Audit a registered dataset via stdlib binary image header inspection (PNG/JPEG/WebP/BMP), aspect buckets, caption/trigger checks, SHA-256 duplicates, and 8/12/24/48GB GPU VRAM + step/ETA budget matrix.",
+      "handler": "python",
+      "permissions": [
+        "data.read",
+        "workspace.read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "dataset_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "arch": {
+            "type": "string",
+            "enum": [
+              "flux2",
+              "flux",
+              "wan22",
+              "wan21",
+              "qwen_image",
+              "ltx_video",
+              "hunyuan_video",
+              "z_image",
+              "sdxl"
+            ]
+          },
+          "rank": {
+            "type": "integer",
+            "minimum": 4,
+            "maximum": 128
+          },
+          "resolution": {
+            "type": "integer",
+            "enum": [
+              512,
+              768,
+              1024
+            ]
+          },
+          "min_caption_chars": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        },
+        "required": [
+          "dataset_id"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "dataset_id": {
+            "type": "string"
+          },
+          "dataset_name": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "folder_exists": {
+            "type": "boolean"
+          },
+          "trigger_word": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "warnings",
+              "issues"
+            ]
+          },
+          "total_images": {
+            "type": "integer"
+          },
+          "valid_images": {
+            "type": "integer"
+          },
+          "unregistered_images_count": {
+            "type": "integer"
+          },
+          "missing_images": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string"
+            }
+          },
+          "unreadable_images": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string"
+            }
+          },
+          "format_counts": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "properties": {
+                "format": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "resolution_summary": {
+            "type": "object",
+            "properties": {
+              "min_width": {
+                "type": "integer"
+              },
+              "max_width": {
+                "type": "integer"
+              },
+              "min_height": {
+                "type": "integer"
+              },
+              "max_height": {
+                "type": "integer"
+              },
+              "low_res_count": {
+                "type": "integer"
+              },
+              "target_resolution": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false
+          },
+          "aspect_buckets": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "properties": {
+                "bucket": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                },
+                "pct": {
+                  "type": "number"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "caption_audit": {
+            "type": "object",
+            "properties": {
+              "total_checked": {
+                "type": "integer"
+              },
+              "valid_captions": {
+                "type": "integer"
+              },
+              "missing_captions": {
+                "type": "integer"
+              },
+              "empty_captions": {
+                "type": "integer"
+              },
+              "short_captions": {
+                "type": "integer"
+              },
+              "min_caption_chars": {
+                "type": "integer"
+              },
+              "avg_caption_chars": {
+                "type": "number"
+              },
+              "trigger_hits": {
+                "type": "integer"
+              },
+              "trigger_coverage_pct": {
+                "type": "number"
+              },
+              "missing_caption_files": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "empty_caption_files": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "short_caption_files": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "missing_trigger_files": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "duplicate_summary": {
+            "type": "object",
+            "properties": {
+              "unique_hashes": {
+                "type": "integer"
+              },
+              "duplicate_groups_count": {
+                "type": "integer"
+              },
+              "duplicate_file_count": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false
+          },
+          "duplicate_groups": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "properties": {
+                "sha256": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                },
+                "files": {
+                  "type": "array",
+                  "maxItems": 10,
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "gpu_budget_matrix": {
+            "type": "array",
+            "maxItems": 24,
+            "items": {
+              "type": "object",
+              "properties": {
+                "arch": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "gpu_vram_gb": {
+                  "type": "integer"
+                },
+                "fits": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "fit",
+                    "tight",
+                    "low_res_only",
+                    "rank_only",
+                    "oom"
+                  ]
+                },
+                "target_resolution": {
+                  "type": "integer"
+                },
+                "target_rank": {
+                  "type": "integer"
+                },
+                "estimated_vram_mb": {
+                  "type": "integer"
+                },
+                "recommended_resolution": {
+                  "type": "integer"
+                },
+                "recommended_rank": {
+                  "type": "integer"
+                },
+                "recommended_steps": {
+                  "type": "integer"
+                },
+                "est_sec_per_step": {
+                  "type": "number"
+                },
+                "eta_minutes": {
+                  "type": "number"
+                },
+                "note": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "recommendations": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "string"
+            }
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "status": {
                 "type": "integer"
               }
             },

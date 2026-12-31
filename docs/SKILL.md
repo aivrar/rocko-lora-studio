@@ -1,57 +1,60 @@
 ---
 name: rocko-lora-studio
-description: "Curate captioned image or video datasets, 1-click install isolated ostris/ai-toolkit runtime, preflight FLUX.2, Wan 2.2, Qwen-Image, LTX-Video, HunyuanVideo, Z-Image, Flux, Wan 2.1 and SDXL plans, and track isolated GPU LoRA training."
+description: "Curate and audit captioned image/video datasets (stdlib header inspection, SHA-256 deduplication, 8/12/24/48 GB GPU budgets), 1-click install isolated ostris/ai-toolkit runtime, preflight FLUX.2, Wan 2.2, Qwen-Image, LTX-Video, HunyuanVideo, Z-Image, Flux, Wan 2.1 and SDXL plans, and track isolated GPU LoRA training."
 ---
 
-# Rocko LoRA Studio
+# Rocko LoRA Studio (`v0.3.0`)
 
-## Decide whether the dataset and runtime are ready
+## Tool Side-Effect Matrix
 
-Choose the base family and intended consumer before captioning. A Flux adapter needs a compatible Flux checkpoint at inference. Record the exact model identifier and permitted use. Check rights for training and redistribution separately, including consent for identifiable subjects. Keep a small held-out set outside the training folder so similar images cannot inflate the evaluation.
+| Tool | Permissions | Read-Only? | Side Effects & Concurrency |
+| --- | --- | --- | --- |
+| `dataset_list` | `data.read` | Yes | Lists saved datasets and current optimistic `revision` numbers from SQLite. |
+| `dataset_get` | `data.read` | Yes | Reads one dataset, its folder, and its caption items; validates relative path safety. |
+| `dataset_audit` | `data.read`, `workspace.read` | Yes | Scans `data/datasets/<folder>/` via stdlib binary image header inspection (PNG/JPEG/WebP/BMP), aspect buckets, caption/trigger checks, SHA-256 duplicates, and deterministic `8/12/24/48 GB` GPU VRAM + step/ETA budgets. Never writes files. |
+| `dataset_save` | `data.read`, `data.write` | **No** | Creates/updates dataset metadata & captions in SQLite; requires `expected_revision` on updates (`409 lora.revision_conflict` on mismatch). |
+| `plan_list` | `data.read` | Yes | Lists saved training plans and revisions from SQLite. |
+| `plan_save` | `data.read`, `data.write` | **No** | Creates/updates a training plan in SQLite; validates `base_model` path confinement; requires `expected_revision` on updates. |
+| `preflight` | `data.read` | Yes | Validates dataset files, caption stems, base model path, VRAM estimate, and live `install_status` without modifying state. |
+| `run_list` | `data.read` | Yes (reaps stale PIDs when writable) | Lists active/completed/failed training runs with output path and SHA-256 receipt. |
+| `runtime_status` | `data.read` | Yes | Checks `data/runtime/ai-toolkit/run.py`, isolated venv Python, and live `install_status`. Installs nothing. |
+| `runtime_install_status` | `data.read` | Yes | Reads live background installer state (`not_installed\|installing\|ready\|failed`), phase, PID liveness, log tail, and commit SHA. |
+| `runtime_install` | `data.read`, `data.write`, `network` | **No** | Requires explicit `accept_license: true` (MIT); spawns detached staged installer into `data/runtime/` off `C:`; refuses with `409 runtime.busy` if active install/run exists. |
+| `runtime_remove` | `data.read`, `data.write` | **No** | Deletes `data/runtime/` under `data/.runtime.lock`; refuses with `409 runtime.busy` while an install or training run is active. |
+| `train_lora` | `data.read`, `data.write`, `gpu.use` | **No (GPU Lease)** | Stages an isolated dataset copy under `data/outputs/<run_id>/dataset_staged`, launches offline `ostris/ai-toolkit` on GPU, and records `.safetensors` + SHA-256. |
 
-Call `runtime_status` or `runtime_install_status` to inspect the isolated Python environment and `ostris/ai-toolkit` checkout. The lightweight controller can answer even when CUDA dependencies are missing. If not installed:
+## Co-Drive Workflow (Human + Agent in Canvas)
 
-1. Confirm with the user that they accept the MIT license of [`ostris/ai-toolkit`](https://github.com/ostris/ai-toolkit).
-2. Call `runtime_install` with `{"accept_license": true, "reuse_system_torch": true}` (reusing system CUDA PyTorch via `--system-site-packages` avoids multi-GB re-downloads; all temp/cache directories stay inside `data/runtime/.tmp`, never on `C:`).
-3. Poll `runtime_install_status` until `state` reaches `ready` (or `failed`, inspecting `log_tail` and `error_message`).
-4. Use `runtime_remove` to cleanly remove `data/runtime/` when idle (refuses with 409 if an installation or training run is active).
+Treat the SQLite store and `data/datasets/` folder as shared state between the human user in Canvas and collaborating agents:
 
-Avoid changing the shared Python environment. A successful runtime check alone cannot promise available GPU memory.
+1. **Probe runtime first:** Call `runtime_status` (or `runtime_install_status`). Never assume `ostris/ai-toolkit` is installed. If missing, confirm the user accepts the MIT license of [`ostris/ai-toolkit`](https://github.com/ostris/ai-toolkit), invoke `runtime_install` with `{"accept_license": true, "reuse_system_torch": true}`, and poll `runtime_install_status` until `state == "ready"`.
+2. **Inventory & curate datasets:** Call `dataset_list` and `dataset_get` before editing. Keep filenames relative to `data/datasets/<folder>/` (never `C:`, symlinks, or `..`). Choose a distinctive trigger word (e.g. `zqvessel`) and describe variable lighting/angles/backgrounds so the concept generalizes.
+3. **Audit before planning (`dataset_audit`):** Run `dataset_audit` on the saved `dataset_id` with your intended `resolution` and `rank`:
+   - Resolve `missing_images` and `unreadable_images` (corrupt or unsupported headers).
+   - Fix `missing_captions`, `empty_captions`, and `short_captions` (`< min_caption_chars`).
+   - Raise `trigger_coverage_pct` to `90–100%` and remove exact SHA-256 `duplicate_groups` to prevent memorization.
+   - Inspect `aspect_buckets` and the `8/12/24/48 GB` `gpu_budget_matrix` (`FLUX.2`, `Wan 2.2`, `Qwen-Image`, `SDXL`) before picking resolution, rank, and steps.
+4. **Save plan & preflight:** Call `plan_save` (with `plan_id` + `expected_revision` on updates) pointing to an approved local `base_model` under `data/models/` (or configured `models_dir`). Run `preflight` and confirm `ready: true`.
+5. **Respect optimistic concurrency (`409`):** If `dataset_save` or `plan_save` returns `lora.revision_conflict`, reload with `dataset_get` or `plan_list`, merge non-conflicting changes, and retry with `current_revision` — never blind-overwrite a human collaborator's edits in Canvas.
+6. **Launch once & verify receipt:** Confirm GPU authorization and active `run_list` state, then invoke `train_lora` once. Verify the returned `.safetensors` `relative_path` and `sha256` before handing off to ComfyUI or VME.
 
-## Build a caption set
+## Role Guidance
 
-1. Search `dataset_list` by name, then inspect candidates with `dataset_get`. Match folder, trigger and actual items. Reuse the ID only for an intended update. Similar names can belong to different shoots.
-2. Inventory the approved folder. Pair each media filename with a unique caption stem. Watch for two extensions sharing the same stem or differences only in case. Resolve collisions before saving. Keep filenames relative to the selected folder and reject `C:` paths, symlinks, and `..` traversal. For video, check representative frames for scene cuts and avoid near-identical adjacent samples.
-3. Pick a distinctive trigger such as `zqvessel`. Put it consistently in captions. Describe variable properties such as camera angle, light and surroundings so the model can separate them from the learned concept. If every view has the same background, diversify the source before increasing rank.
-4. Send `dataset_save`. This example illustrates the structure for two already staged files. Use the actual approved folder and include the full intended item set.
+- **Dataset Curator:** Owns `dataset_save` and `dataset_audit`. Aims for 12–30 diverse images, balanced aspect buckets, `>= 90%` trigger coverage, zero SHA-256 duplicates, and descriptive captions (`>= 20` chars) separating subject from background.
+- **Training Engineer:** Owns `runtime_install`, `plan_save`, `preflight`, and `train_lora`. Picks architecture/resolution/rank using the `gpu_budget_matrix`, stages local base weights offline under `data/models/`, and changes one hyperparameter per trial.
+- **QA / Read-Only Auditor:** Uses strictly read-only tools (`dataset_list`, `dataset_get`, `dataset_audit`, `plan_list`, `preflight`, `run_list`, `runtime_status`, `runtime_install_status`). In read-only host contexts, never retries rejected writes; reports exact findings and proposed payloads for an authorized operator.
 
-```json
-{"name":"Ceramic studies","trigger_word":"zqvessel","folder":"ceramics","items":[{"filename":"side.png","caption":"zqvessel vase, side view, diffuse window light"},{"filename":"top.png","caption":"zqvessel vase, overhead view on linen"}]}
-```
+## Engineering Lessons
 
-For updates supply `dataset_id` and `expected_revision` from the current read. On conflict reload and compare captions by filename. Merge independent edits and resolve differing edits to the same caption before saving. Verify item count and trigger by reading back. If over 200 items, curate a smaller set or make separate named datasets. Repeated saves to one ID may replace previous items.
+- **Never overwrite user captions in place:** `train_lora` stages hard-linked/copied images and DB captions into `data/outputs/<run_id>/dataset_staged/` so handcrafted `.txt` sidecars in `data/datasets/` stay untouched.
+- **Pure-stdlib binary inspection avoids heavy wheel bloat:** `dataset_audit` inspects PNG `IHDR`, JPEG `SOF*`, WebP `VP8/VP8L/VP8X`, and BMP DIB headers plus chunked SHA-256 digests with zero Pillow/OpenCV dependency.
+- **Strict portable confinement:** `C:` / `/mnt/c`, `..` traversal, control characters, denied segments (`.git`, `.ssh`, `.env*`, `secrets`, `guardian-state`), and symlinks are blocked at both `dataset_audit` and `plan_save`/`train_lora` boundaries.
+- **Staged atomic runtime installs:** `runtime_install` clones, creates the venv, installs filtered requirements (`PIP_CACHE_DIR` / `TMPDIR` pinned inside `data/runtime/.tmp`), and verifies `import toolkit` inside a staging directory before swapping under `data/.runtime.lock`, preserving any prior working runtime on failure.
+- **Quadratic resolution cost:** Stepping from `512` to `1024` quadruples activation pixel area; drop resolution one step (`1024 -> 768 -> 512`) or lower rank before abandoning a GPU tier.
 
-## Make and launch a plan
+## Input Reference
 
-Read `plan_list` and compare existing plans by dataset ID, architecture and base model. For a new SDXL pilot call `plan_save` with the following values after substituting real identifiers.
-
-```json
-{"name":"Ceramic pilot","dataset_id":"<saved ID>","arch":"sdxl","base_model":"<approved SDXL checkpoint>","rank":16,"steps":300,"learning_rate":0.0001,"resolution":768}
-```
-
-These are trial settings. Use `flux2`, `wan22`, `qwen_image`, `ltx_video`, `hunyuan_video`, or `z_image` for modern 2025/2026 architectures, or `flux`, `wan21`, and `sdxl` for legacy checkpoints. Review resolution against source detail and memory. Moving from 512 to 1024 quadruples pixel count at constant aspect ratio. For a plan update include `plan_id` and its own latest revision. A dataset revision cannot stand in for it.
-
-Run `preflight` on the saved `plan_id`. Resolve missing media in the dataset, mismatched stems in captions, invalid configuration in the plan and missing packages in the isolated runtime. Repeat after any change. Check `run_list` for existing work and confirm the user authorized GPU time. With a lease and clean checks call `train_lora` once. Capture the returned job identity and correlate with `run_list` after dispatch or a lost response. Avoid launching a duplicate when status is uncertain.
-
-## Evaluate the adapter
-
-If memory fails, reduce resolution one supported step or lower rank, save a distinct trial and preflight again. If results memorize backgrounds, inspect duplicates and captions and test fewer steps. Compare base and adapted outputs at matched seeds with and without the trigger, including a novel viewpoint. Change one variable per trial.
-
-For a completed run verify the reported safetensors output and SHA-256 against the artifact before ComfyUI or VME use. Include the base family, trigger, plan ID, run ID and verification status in the handoff. If only progress is available, report that state and withhold claims about weight quality.
-
-## Input reference
-
-Send one closed JSON object per call. In the signatures below, a question mark marks an optional key. All other keys are required. Omit the question marks on the wire. Brackets denote arrays, ≤ limits item or character counts, two dots give inclusive bounds and vertical bars separate choices. Send enum labels as strings and numeric resolutions as integers. Empty braces mean no inputs.
+Send one closed JSON object per call (`additionalProperties: false`). A question mark marks an optional key; omit question marks on the wire. Empty braces mean no inputs.
 
 ### dataset_list
 
@@ -71,6 +74,12 @@ Create or update a LoRA dataset and captions with optimistic revision check.
 
 `{dataset_id?:text≤64, name:text≤120, trigger_word:text≤64, folder:text≤240, items:[{filename:text≤160, caption:text≤1000}]≤200, expected_revision?:integer 0..∞}`
 
+### dataset_audit
+
+Audit a registered dataset via stdlib binary image header inspection (PNG/JPEG/WebP/BMP), aspect buckets, caption/trigger checks, SHA-256 duplicates, and `8/12/24/48 GB` GPU VRAM + step/ETA budget matrix.
+
+`{dataset_id:text≤64, arch?:flux2|flux|wan22|wan21|qwen_image|ltx_video|hunyuan_video|z_image|sdxl, rank?:integer 4..128, resolution?:512|768|1024, min_caption_chars?:integer 1..500}`
+
 ### plan_list
 
 List saved LoRA training plans.
@@ -81,7 +90,7 @@ List saved LoRA training plans.
 
 Create or update a FLUX.2 / Wan 2.2 / Qwen-Image / LTX-Video / HunyuanVideo / Z-Image / Flux / Wan 2.1 / SDXL LoRA training plan.
 
-`{plan_id?:text≤64, name:text≤120, dataset_id:text≤64, arch:flux2|flux|wan22|wan21|qwen_image|ltx_video|hunyuan_video|z_image|sdxl, base_model:text≤240, rank:integer 4..128, steps:integer 50..20000, learning_rate:number 1e-06..0.01, resolution:512|768|1024, expected_revision?:integer 0..∞}`
+`{plan_id?:text≤64, name:text≤120, dataset_id:text≤64, arch:flux2|flux|wan22|wan21|qwen_image|ltx_video|hunyuan_video|z_image|sdxl, base_model:text≤240, rank:integer 4..128, steps:integer 1..20000, learning_rate:number 1e-06..0.01, resolution:512|768|1024, expected_revision?:integer 0..∞}`
 
 ### preflight
 

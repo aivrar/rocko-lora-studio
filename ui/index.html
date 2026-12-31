@@ -5,33 +5,13 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Rocko LoRA Studio</title>
   <link rel="stylesheet" href="shell.css">
-  <style>
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); padding: var(--pad); overflow: auto; flex: 1 1 auto; }
-    body[data-mode="compact"] .grid, body[data-mode="short"] .grid { grid-template-columns: 1fr; }
-    .stack { display: flex; flex-direction: column; gap: 10px; }
-    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
-    .pill[data-tone="ok"] { border-color: #22c55e; color: #4ade80; }
-    .pill[data-tone="warn"] { border-color: var(--accent); color: var(--accent); }
-    .pill[data-tone="danger"] { border-color: var(--danger); color: var(--danger); }
-    .list-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; }
-    .list-item.selected { border-color: var(--accent); }
-    .rt-banner { margin: var(--pad) var(--pad) 0 var(--pad); display: flex; flex-direction: column; gap: 8px; flex: 0 0 auto; }
-    .rt-meta { font-size: 12px; color: var(--muted); }
-    .rt-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer; }
-    .rt-check a { color: var(--accent); }
-    .btn-danger { border-color: var(--danger); color: var(--danger); }
-    .rt-progress { width: 100%; height: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
-    .rt-progress-bar { height: 100%; width: 0%; background: var(--accent); transition: width 0.25s ease; }
-    .rt-log { margin: 0; padding: 8px 10px; max-height: 150px; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text); white-space: pre-wrap; word-break: break-word; }
-    .rt-log[hidden], .rt-progress[hidden] { display: none; }
-  </style>
 </head>
 <body>
   <div class="app">
     <div id="shell-status" class="notice" hidden></div>
     <header class="bar">
       <strong>Rocko LoRA Studio</strong>
+      <span class="pill tabular">v0.3.0</span>
       <span id="rt-pill" class="pill">Checking runtime…</span>
       <button id="btn-refresh" class="btn" type="button">Refresh</button>
       <button id="btn-toggle-logs" class="btn" type="button">Runtime Logs</button>
@@ -39,7 +19,7 @@
     <div id="banner" class="notice" hidden></div>
 
     <section id="rt-banner" class="panel rt-banner" aria-label="ai-toolkit Runtime Installer">
-      <div class="row" style="justify-content:space-between">
+      <div class="row row-between">
         <div class="row">
           <strong>ai-toolkit Runtime (1-Click Install)</strong>
           <span id="rt-state-pill" class="pill">Checking…</span>
@@ -61,7 +41,7 @@
         </label>
       </div>
       <div id="rt-progress-wrap" class="rt-progress" hidden>
-        <div id="rt-progress-bar" class="rt-progress-bar"></div>
+        <progress id="rt-progress-bar" class="rt-progress-bar" max="100" value="0"></progress>
       </div>
       <div id="rt-error" class="notice" data-tone="danger" hidden></div>
       <pre id="rt-log" class="rt-log" hidden></pre>
@@ -69,7 +49,7 @@
 
     <main class="grid">
       <section class="panel stack">
-        <div class="row" style="justify-content:space-between">
+        <div class="row row-between">
           <strong>1. Datasets &amp; Captions</strong>
           <button id="btn-new-ds" class="btn" type="button">+ New Dataset</button>
         </div>
@@ -83,12 +63,15 @@
           <label class="field">Captions (one per line: filename.png | caption text)
             <textarea id="ds-items" class="field" rows="5" placeholder="01.png | nprt studio portrait, dramatic rim light"></textarea>
           </label>
-          <button id="btn-save-ds" class="btn btn-primary" type="button">Save Dataset</button>
+          <div class="row">
+            <button id="btn-save-ds" class="btn btn-primary" type="button">Save Dataset</button>
+            <button id="btn-audit-selected" class="btn" type="button">Audit Selected Dataset</button>
+          </div>
         </div>
       </section>
 
       <section class="panel stack">
-        <div class="row" style="justify-content:space-between">
+        <div class="row row-between">
           <strong>2. Training Plans (FLUX.2 / Wan 2.2 / Qwen-Image / Video / SDXL)</strong>
           <button id="btn-new-plan" class="btn" type="button">+ New Plan</button>
         </div>
@@ -113,11 +96,11 @@
           </div>
           <label class="field">Local Base Model Path <input id="pl-model" class="field" value="data/models/flux2-dev"></label>
           <div class="row">
-            <label class="field grow">Rank <input id="pl-rank" class="field" type="number" min="4" max="128" value="16"></label>
-            <label class="field grow">Steps <input id="pl-steps" class="field" type="number" min="50" max="20000" value="1000"></label>
-            <label class="field grow">LR <input id="pl-lr" class="field" type="number" step="0.00005" value="0.0001"></label>
+            <label class="field grow">Rank <input id="pl-rank" class="field tabular" type="number" min="4" max="128" value="16"></label>
+            <label class="field grow">Steps <input id="pl-steps" class="field tabular" type="number" min="50" max="20000" value="1000"></label>
+            <label class="field grow">LR <input id="pl-lr" class="field tabular" type="number" step="0.00005" value="0.0001"></label>
             <label class="field grow">Res
-              <select id="pl-res" class="field"><option value="512">512</option><option value="768">768</option><option value="1024" selected>1024</option></select>
+              <select id="pl-res" class="field tabular"><option value="512">512</option><option value="768">768</option><option value="1024" selected>1024</option></select>
             </label>
           </div>
           <div class="row">
@@ -127,9 +110,44 @@
           </div>
           <div id="preflight-box" class="stack"></div>
         </div>
-        <hr style="border:0;border-top:1px solid var(--border);width:100%">
+        <hr class="divider">
         <strong>Recent Runs</strong>
         <div id="run-list" class="stack"></div>
+      </section>
+
+      <section id="audit-panel" class="panel stack span-full" aria-label="Dataset Audit and GPU Budget">
+        <div class="row row-between">
+          <div class="row">
+            <strong>3. Dataset Audit &amp; GPU Budget</strong>
+            <span id="audit-status-pill" class="pill">Idle</span>
+          </div>
+          <span class="rt-meta">Pure stdlib PNG/JPEG/WebP/BMP header scan, trigger coverage, SHA-256 duplicates &amp; 8/12/24/48 GB GPU matrix</span>
+        </div>
+        <div class="row">
+          <label class="field grow">Dataset
+            <select id="audit-ds" class="field"></select>
+          </label>
+          <label class="field">Target Res
+            <select id="audit-res" class="field tabular">
+              <option value="512">512 px</option>
+              <option value="768">768 px</option>
+              <option value="1024" selected>1024 px</option>
+            </select>
+          </label>
+          <label class="field">LoRA Rank
+            <input id="audit-rank" class="field tabular field-narrow" type="number" min="4" max="128" value="16">
+          </label>
+          <label class="field">Min Caption Chars
+            <input id="audit-min-chars" class="field tabular field-narrow" type="number" min="1" max="500" value="20">
+          </label>
+          <div class="field field-action">
+            <span class="field-spacer">Action</span>
+            <button id="btn-run-audit" class="btn btn-primary" type="button">Run Dataset Audit</button>
+          </div>
+        </div>
+        <div id="audit-results" class="stack">
+          <div class="rt-meta">Select a saved dataset and click Run Dataset Audit to inspect image headers, aspect buckets, captions, duplicates, and GPU budgets.</div>
+        </div>
       </section>
     </main>
   </div>

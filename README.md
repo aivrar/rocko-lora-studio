@@ -19,7 +19,7 @@
     <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
     <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
     <a href="https://github.com/aivrar/rocko-lora-studio/wiki"><strong>App Wiki</strong></a> ·
-    <a href="https://github.com/aivrar/rocko-lora-studio/releases"><strong>Releases (<code>v0.2.1</code>)</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-lora-studio/releases"><strong>Releases (<code>v0.3.0</code>)</strong></a> ·
     <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 12 Rocko Apps</strong></a>
   </p>
 </div>
@@ -28,7 +28,9 @@
 
 ## What It Does
 
-**Rocko LoRA Studio** (`v0.2.0`) brings dedicated image and video LoRA training to [**Agent Rocko**](https://github.com/aivrar/AgentRocko) by wrapping [`ostris/ai-toolkit`](https://github.com/ostris/ai-toolkit) (MIT):
+**Rocko LoRA Studio** (`v0.3.0`) brings dedicated image and video LoRA training to [**Agent Rocko**](https://github.com/aivrar/AgentRocko) by wrapping [`ostris/ai-toolkit`](https://github.com/ostris/ai-toolkit) (MIT):
+
+- **Pure-Stdlib Dataset Audit & GPU Budget (`dataset_audit`):** Inspect PNG/JPEG/WebP/BMP binary image headers, aspect-ratio bucket histograms, caption & trigger-word coverage, exact SHA-256 duplicate images, and deterministic `8GB / 12GB / 24GB / 48GB` GPU VRAM + step/ETA budget matrices for FLUX.2, Wan 2.2, Qwen-Image, and SDXL.
 
 - **1-Click Isolated `ostris/ai-toolkit` Installer:** Accept the MIT license in Canvas (or call `runtime_install` with `accept_license: true`) to shallow-clone `ostris/ai-toolkit`, build an isolated venv under `data/runtime/venv/` (reusing system CUDA PyTorch when available to skip multi-GB re-downloads), verify `run.py` + `toolkit` imports, stream live installation logs/progress, and cleanly uninstall via `runtime_remove` (with active-job 409 protection).
 - **Modern Image & Video Architectures:** Train LoRAs for FLUX.2, Wan 2.2, Qwen-Image, LTX-Video, HunyuanVideo, and Z-Image Turbo alongside Flux, Wan 2.1, and SDXL — prepare datasets, manage captions, validate training plans, and launch tracked GPU jobs from Canvas or agent chat.
@@ -46,7 +48,7 @@
 
 ## Agent Tools Exposed
 
-`dataset_list`, `dataset_get`, `dataset_save`, `plan_list`, `plan_save`, `preflight`, `train_lora`, `run_list`, `runtime_status`, `runtime_install`, `runtime_install_status`, `runtime_remove`.
+`dataset_list`, `dataset_get`, `dataset_save`, `dataset_audit`, `plan_list`, `plan_save`, `preflight`, `train_lora`, `run_list`, `runtime_status`, `runtime_install`, `runtime_install_status`, `runtime_remove`.
 
 ---
 

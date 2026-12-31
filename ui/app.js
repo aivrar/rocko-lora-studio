@@ -29,6 +29,8 @@ const DEFAULT_MODELS = {
 };
 const DEFAULT_MODEL_SET = new Set(Object.values(DEFAULT_MODELS));
 
+const GPU_TIERS = [8, 12, 24, 48];
+
 let host = null;
 let datasets = [];
 let plans = [];
@@ -36,14 +38,22 @@ let runs = [];
 let selectedDs = null;
 let selectedPlan = null;
 let lastInstallStatus = null;
+let lastAudit = null;
 let pollTimer = null;
 let logsPinnedOpen = false;
 
+function el(tag, className = '', text = '') {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== '') node.textContent = String(text);
+  return node;
+}
+
 function banner(msg, danger = false) {
-  const el = $('banner');
-  el.textContent = msg;
-  el.dataset.tone = danger ? 'danger' : 'info';
-  el.hidden = !msg;
+  const node = $('banner');
+  node.textContent = msg;
+  node.dataset.tone = danger ? 'danger' : 'info';
+  node.hidden = !msg;
 }
 
 async function api(tool, args = {}) {
@@ -169,7 +179,7 @@ function renderRuntimeBanner(st, rtStatus = null) {
     btnInstall.disabled = true;
     btnRemove.disabled = true;
     progWrap.hidden = false;
-    progBar.style.width = `${Math.max(4, pct)}%`;
+    progBar.value = Math.max(4, pct);
     errEl.hidden = true;
   } else if (state === 'failed') {
     headerPill.textContent = 'ai-toolkit: Failed';
@@ -214,21 +224,27 @@ function renderRuntimeBanner(st, rtStatus = null) {
 function renderDatasets() {
   const list = $('ds-list');
   const sel = $('pl-ds');
-  list.innerHTML = '';
-  sel.innerHTML = '';
+  const auditSel = $('audit-ds');
+  const prevAuditDs = auditSel.value;
+
+  list.replaceChildren();
+  sel.replaceChildren();
+  auditSel.replaceChildren();
+
   for (const ds of datasets) {
     const opt = document.createElement('option');
     opt.value = ds.id;
     opt.textContent = `${ds.name} (${ds.trigger_word})`;
     sel.appendChild(opt);
 
-    const row = document.createElement('div');
-    row.className = 'list-item' + (selectedDs?.id === ds.id ? ' selected' : '');
-    const left = document.createElement('div');
-    left.textContent = `${ds.name} · trigger "${ds.trigger_word}"`;
-    const badge = document.createElement('span');
-    badge.className = 'pill';
-    badge.textContent = `${ds.item_count} items · r${ds.revision}`;
+    const auditOpt = document.createElement('option');
+    auditOpt.value = ds.id;
+    auditOpt.textContent = `${ds.name} (${ds.item_count} items)`;
+    auditSel.appendChild(auditOpt);
+
+    const row = el('div', 'list-item' + (selectedDs?.id === ds.id ? ' selected' : ''));
+    const left = el('div', '', `${ds.name} · trigger "${ds.trigger_word}"`);
+    const badge = el('span', 'pill tabular', `${ds.item_count} items · r${ds.revision}`);
     row.append(left, badge);
     row.addEventListener('click', async () => {
       const full = (await api('dataset_get', { dataset_id: ds.id })).dataset;
@@ -237,24 +253,27 @@ function renderDatasets() {
       $('ds-trigger').value = full.trigger_word;
       $('ds-folder').value = full.folder;
       $('ds-items').value = (full.items || []).map((i) => `${i.filename} | ${i.caption}`).join('\n');
+      auditSel.value = full.id;
       renderDatasets();
     });
     list.appendChild(row);
   }
+
   if (selectedPlan?.dataset_id) sel.value = selectedPlan.dataset_id;
+  if (selectedDs?.id) {
+    auditSel.value = selectedDs.id;
+  } else if (prevAuditDs && datasets.some((d) => d.id === prevAuditDs)) {
+    auditSel.value = prevAuditDs;
+  }
 }
 
 function renderPlans() {
   const list = $('plan-list');
-  list.innerHTML = '';
+  list.replaceChildren();
   for (const pl of plans) {
-    const row = document.createElement('div');
-    row.className = 'list-item' + (selectedPlan?.id === pl.id ? ' selected' : '');
-    const left = document.createElement('div');
-    left.textContent = `${pl.name} (${ARCH_LABELS[pl.arch] || pl.arch}, r=${pl.rank}, ${pl.steps} steps)`;
-    const badge = document.createElement('span');
-    badge.className = 'pill';
-    badge.textContent = `${pl.resolution}px`;
+    const row = el('div', 'list-item' + (selectedPlan?.id === pl.id ? ' selected' : ''));
+    const left = el('div', 'tabular', `${pl.name} (${ARCH_LABELS[pl.arch] || pl.arch}, r=${pl.rank}, ${pl.steps} steps)`);
+    const badge = el('span', 'pill tabular', `${pl.resolution}px`);
     row.append(left, badge);
     row.addEventListener('click', () => {
       selectedPlan = pl;
@@ -274,19 +293,227 @@ function renderPlans() {
 
 function renderRuns() {
   const box = $('run-list');
-  box.innerHTML = '';
+  box.replaceChildren();
   if (!runs.length) {
-    const p = document.createElement('div');
-    p.style.color = 'var(--muted)';
-    p.textContent = 'No LoRA runs yet. Install ai-toolkit, run preflight, then launch train_lora as a GPU job.';
-    box.appendChild(p);
+    box.appendChild(
+      el('div', 'rt-meta', 'No LoRA runs yet. Install ai-toolkit, run preflight, then launch train_lora as a GPU job.'),
+    );
     return;
   }
   for (const r of runs) {
-    const row = document.createElement('div');
-    row.className = 'list-item';
-    row.textContent = `${r.id} · ${r.status} · ${r.relative_path || 'pending'}`;
+    const row = el('div', 'list-item mono', `${r.id} · ${r.status} · ${r.relative_path || 'pending'}`);
     box.appendChild(row);
+  }
+}
+
+function kpiTile(label, value, sub = '') {
+  const tile = el('div', 'audit-kpi');
+  tile.append(
+    el('span', 'audit-kpi-label', label),
+    el('span', 'audit-kpi-value tabular', value),
+  );
+  if (sub) tile.appendChild(el('span', 'audit-kpi-sub tabular', sub));
+  return tile;
+}
+
+function statusTone(status) {
+  if (status === 'ready' || status === 'fit') return 'ok';
+  if (['warnings', 'tight', 'low_res_only', 'rank_only'].includes(status)) return 'warn';
+  if (status === 'issues' || status === 'oom') return 'danger';
+  return '';
+}
+
+function statusLabel(status) {
+  const map = {
+    ready: 'Ready',
+    warnings: 'Warnings',
+    issues: 'Needs Fixes',
+    fit: 'Fits',
+    tight: 'Tight',
+    low_res_only: 'Low-Res Only',
+    rank_only: 'Lower Rank',
+    oom: 'OOM',
+  };
+  return map[status] || status;
+}
+
+function renderAuditReport(report) {
+  lastAudit = report;
+  const pill = $('audit-status-pill');
+  const hostBox = $('audit-results');
+  if (!report) {
+    pill.textContent = 'Idle';
+    pill.dataset.tone = '';
+    hostBox.replaceChildren(
+      el('div', 'rt-meta', 'Select a saved dataset and click Run Dataset Audit to inspect image headers, aspect buckets, captions, duplicates, and GPU budgets.'),
+    );
+    return;
+  }
+
+  pill.textContent = `${statusLabel(report.status)} · ${report.dataset_name}`;
+  pill.dataset.tone = statusTone(report.status);
+
+  const cap = report.caption_audit || {};
+  const res = report.resolution_summary || {};
+  const dup = report.duplicate_summary || {};
+
+  // 1. KPI strip
+  const kpis = el('div', 'audit-kpis');
+  const resRange = res.max_width > 0
+    ? `${res.min_width}×${res.min_height} – ${res.max_width}×${res.max_height}`
+    : 'No valid headers';
+  const fmtStr = (report.format_counts || []).map((f) => `${f.format.toUpperCase()} ${f.count}`).join(' · ') || 'none';
+  kpis.append(
+    kpiTile('Valid Images', `${report.valid_images ?? 0} / ${report.total_images ?? 0}`, fmtStr),
+    kpiTile(
+      'Trigger Coverage',
+      `${Number(cap.trigger_coverage_pct ?? 0).toFixed(1)}%`,
+      report.trigger_word ? `"${report.trigger_word}" (${cap.trigger_hits ?? 0}/${cap.total_checked ?? 0})` : 'No trigger set',
+    ),
+    kpiTile(
+      'Caption Health',
+      `${cap.valid_captions ?? 0} valid`,
+      `${cap.missing_captions ?? 0} missing · ${cap.empty_captions ?? 0} empty · ${cap.short_captions ?? 0} short`,
+    ),
+    kpiTile(
+      'Exact Duplicates',
+      String(dup.duplicate_file_count ?? 0),
+      `${dup.duplicate_groups_count ?? 0} group(s) · ${dup.unique_hashes ?? 0} unique SHA-256`,
+    ),
+    kpiTile(
+      'Dimensions',
+      resRange,
+      `${res.low_res_count ?? 0} below ${res.target_resolution ?? 1024}px`,
+    ),
+  );
+
+  // 2. Two-column findings: Aspect-ratio histogram + Caption/Duplicate issues
+  const cols = el('div', 'audit-columns');
+
+  const bucketCard = el('div', 'audit-subcard');
+  bucketCard.appendChild(el('strong', '', 'Aspect-Ratio Bucket Histogram'));
+  const buckets = report.aspect_buckets || [];
+  if (!buckets.length) {
+    bucketCard.appendChild(el('div', 'rt-meta', 'No readable PNG/JPEG/WebP/BMP headers found in folder.'));
+  } else {
+    for (const b of buckets) {
+      const brow = el('div', 'bucket-row');
+      const prog = document.createElement('progress');
+      prog.className = 'bucket-meter';
+      prog.max = 100;
+      prog.value = Math.max(0, Math.min(100, Number(b.pct) || 0));
+      brow.append(
+        el('span', 'mono tabular', b.bucket),
+        prog,
+        el('span', 'tabular', `${b.count} (${Number(b.pct).toFixed(1)}%)`),
+      );
+      bucketCard.appendChild(brow);
+    }
+  }
+
+  const findingsCard = el('div', 'audit-subcard');
+  findingsCard.appendChild(el('strong', '', 'Caption, Duplicate & Quality Findings'));
+  const ul = el('ul', 'audit-list');
+  for (const rec of report.recommendations || []) {
+    ul.appendChild(el('li', '', rec));
+  }
+  findingsCard.appendChild(ul);
+
+  const dupGroups = report.duplicate_groups || [];
+  if (dupGroups.length) {
+    findingsCard.appendChild(el('div', 'rt-meta', 'Duplicate SHA-256 groups:'));
+    for (const g of dupGroups.slice(0, 6)) {
+      findingsCard.appendChild(
+        el('div', 'rt-meta mono tabular', `${g.sha256} (${g.count}×): ${(g.files || []).join(', ')}`),
+      );
+    }
+  }
+  if ((cap.missing_trigger_files || []).length) {
+    findingsCard.appendChild(
+      el('div', 'rt-meta mono', `Missing trigger: ${cap.missing_trigger_files.slice(0, 8).join(', ')}`),
+    );
+  }
+  cols.append(bucketCard, findingsCard);
+
+  // 3. Deterministic GPU VRAM + Step/ETA Budget Matrix (8/12/24/48 GB)
+  const matrixWrap = el('div', 'audit-table-wrap');
+  const table = el('table', 'audit-table');
+  const thead = document.createElement('thead');
+  const hrow = document.createElement('tr');
+  hrow.append(
+    el('th', '', 'Preset'),
+    el('th', '', 'Steps'),
+    ...GPU_TIERS.map((gb) => el('th', 'tabular', `${gb} GB GPU`)),
+  );
+  thead.appendChild(hrow);
+  table.appendChild(thead);
+
+  const tbody = document.createElement('tbody');
+  const byArch = new Map();
+  for (const cell of report.gpu_budget_matrix || []) {
+    if (!byArch.has(cell.arch)) {
+      byArch.set(cell.arch, { label: cell.label || cell.arch, steps: cell.recommended_steps, tiers: new Map() });
+    }
+    byArch.get(cell.arch).tiers.set(cell.gpu_vram_gb, cell);
+  }
+
+  for (const [archKey, info] of byArch.entries()) {
+    const tr = document.createElement('tr');
+    tr.append(
+      el('td', '', `${info.label} (${archKey})`),
+      el('td', 'tabular mono', String(info.steps ?? '—')),
+    );
+    for (const gb of GPU_TIERS) {
+      const td = document.createElement('td');
+      const cell = info.tiers.get(gb);
+      if (!cell) {
+        td.textContent = '—';
+      } else {
+        const box = el('div', 'gpu-cell');
+        const badge = el('span', 'pill tabular', `${statusLabel(cell.status)} · ${(cell.estimated_vram_mb / 1024).toFixed(1)} GB`);
+        badge.dataset.tone = statusTone(cell.status);
+        const detail = el(
+          'span',
+          'gpu-cell-meta tabular',
+          cell.status === 'oom' ? cell.note :
+            `${cell.recommended_resolution}px r=${cell.recommended_rank} · ${cell.est_sec_per_step.toFixed(2)}s/st · ~${cell.eta_minutes.toFixed(1)}m`,
+        );
+        box.append(badge, detail);
+        td.appendChild(box);
+      }
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  matrixWrap.appendChild(table);
+
+  hostBox.replaceChildren(kpis, cols, matrixWrap);
+}
+
+async function runDatasetAudit(datasetIdOverride = null) {
+  const dsId = datasetIdOverride || $('audit-ds').value || selectedDs?.id;
+  if (!dsId) {
+    banner('Save or select a dataset before running Dataset Audit.', true);
+    return;
+  }
+  const btn = $('btn-run-audit');
+  btn.disabled = true;
+  try {
+    banner('');
+    const payload = {
+      dataset_id: dsId,
+      resolution: Number($('audit-res').value) || 1024,
+      rank: Math.max(4, Math.min(128, Number($('audit-rank').value) || 16)),
+      min_caption_chars: Math.max(1, Math.min(500, Number($('audit-min-chars').value) || 20)),
+    };
+    const report = await api('dataset_audit', payload);
+    renderAuditReport(report);
+    banner(`Audited dataset "${report.dataset_name}": ${report.valid_images}/${report.total_images} valid images.`);
+  } catch (e) {
+    banner(e.message, true);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -361,6 +588,13 @@ $('btn-save-ds').addEventListener('click', async () => {
     banner(e.message, true);
   }
 });
+$('btn-audit-selected').addEventListener('click', () => {
+  runDatasetAudit(selectedDs?.id || $('audit-ds').value).catch((e) => banner(e.message, true));
+});
+$('btn-run-audit').addEventListener('click', () => {
+  runDatasetAudit().catch((e) => banner(e.message, true));
+});
+
 $('pl-arch').addEventListener('change', () => {
   const cur = $('pl-model').value.trim();
   const next = DEFAULT_MODELS[$('pl-arch').value];
@@ -403,12 +637,10 @@ $('btn-preflight').addEventListener('click', async () => {
     const r = await api('preflight', { plan_id: selectedPlan.id });
     if (r.install_status) renderRuntimeBanner(r.install_status);
     const box = $('preflight-box');
-    box.innerHTML = '';
+    box.replaceChildren();
     for (const iss of r.issues || []) {
-      const n = document.createElement('div');
-      n.className = 'notice';
+      const n = el('div', 'notice', `[${iss.level.toUpperCase()}] ${iss.message}`);
       if (iss.level === 'error') n.dataset.tone = 'danger';
-      n.textContent = `[${iss.level.toUpperCase()}] ${iss.message}`;
       box.appendChild(n);
     }
   } catch (e) {

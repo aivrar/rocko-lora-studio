@@ -278,7 +278,18 @@ def _atomic_write_json(path: Path, payload: dict) -> None:
             os.fsync(fh.fileno())
         except OSError:
             pass
-    os.replace(tmp_path, path)
+    # Windows can deny replacement while a status poll has the old file open.
+    try:
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, path)
+                return
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32) or attempt == 4:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def _read_json_dict(path: Path) -> dict | None:
