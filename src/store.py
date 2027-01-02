@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import time
@@ -87,6 +88,14 @@ def sha256_file(path: Path) -> str:
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
+        fadvise = getattr(os, "posix_fadvise", None)
+        dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+        if fadvise is not None and dontneed is not None:
+            try:
+                if os.fstat(fh.fileno()).st_size >= (4 << 20):
+                    fadvise(fh.fileno(), 0, 0, dontneed)
+            except (OSError, ValueError):
+                pass
     return h.hexdigest()
 
 
